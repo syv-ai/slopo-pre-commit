@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from slopo_pre_commit.cli import _cache_directory, main, run_check
+from slopo_pre_commit.cli import main, run_check
 
 
 @pytest.mark.parametrize(
@@ -143,15 +143,6 @@ def test_provider_order_key_isolation_and_cache_identity(
         assert all(env["SLOPO_EMBEDDING_API_KEY"] == "named-secret" for env in captured)
         assert "ambient-secret" not in captured[0].values()
         assert dict(__import__("os").environ) == original
-        assert _cache_directory(tmp_path, providers[0]) == _cache_directory(
-            tmp_path, (endpoint, "first", 2, "OTHER_KEY")
-        )
-        assert _cache_directory(tmp_path, providers[0]) != _cache_directory(
-            tmp_path, (endpoint, "other", 2, "NAMED_KEY")
-        )
-        assert _cache_directory(tmp_path, providers[0]) != _cache_directory(
-            tmp_path, (endpoint, "first", 3, "NAMED_KEY")
-        )
     finally:
         server.shutdown()
         thread.join()

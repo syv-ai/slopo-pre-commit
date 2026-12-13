@@ -90,9 +90,7 @@ def run_check(
             child_env["LITELLM_DROP_PARAMS"] = "true"
         else:
             child_env = os.environ.copy()
-        work_dir = _cache_directory(
-            repository, provider if providers is not None else None
-        )
+        work_dir = _cache_directory(repository, config)
         if work_dir.is_symlink():
             raise OSError("Refusing to use linked Slopo cache directory")
         work_dir.mkdir(parents=True, exist_ok=True)
@@ -175,7 +173,6 @@ def _parse_providers(values: list[list[str]]) -> list[tuple[str, str, int, str |
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         """Reject redirects so endpoint credentials cannot cross origins."""
-        return None
 
 
 def _select_provider(
@@ -186,15 +183,15 @@ def _select_provider(
         key = os.environ.get(api_env) if api_env else None
         if api_env and not key:
             continue
+        payload = {
+            "model": model,
+            "input": ["embedding provider readiness check"],
+        }
+        if model.startswith("text-embedding-3"):
+            payload["dimensions"] = dimensions
         request = urllib.request.Request(
             f"{base_url}/embeddings",
-            data=json.dumps(
-                {
-                    "model": model,
-                    "input": ["embedding provider readiness check"],
-                    "dimensions": dimensions,
-                }
-            ).encode(),
+            data=json.dumps(payload).encode(),
             headers={
                 "Content-Type": "application/json",
                 **({"Authorization": f"Bearer {key}"} if key else {}),
@@ -229,11 +226,13 @@ def _select_provider(
     return None
 
 
-def _cache_directory(
-    repository: Path, provider: tuple[str, str, int, str | None] | None = None
-) -> Path:
-    """Return a stable cache isolated to this repository worktree."""
-    identity = f"{repository}|{provider[:3] if provider else None}"
+def _cache_directory(repository: Path, config: dict[str, object]) -> Path:
+    """Return a stable cache isolated to this repository and embedding config."""
+    embedding_config = {
+        key: config.get(key)
+        for key in ("embedding_model", "embedding_dimensions", "embedding_params")
+    }
+    identity = f"{repository}|{json.dumps(embedding_config, sort_keys=True)}"
     digest = hashlib.sha256(identity.encode()).hexdigest()[:12]
     local = repository / ".slopo"
     return (
