@@ -125,7 +125,7 @@ never bypasses them. No personal access token or repository auto-merge setting i
 needed. To stop future writes, unset the variable.
 
 Enabled runs resolve and test the newest usable, non-yanked PyPI release newer
-than the current Slopo pin (never backfilling 0.5.1). A bot PR assigned to
+than the current Slopo pin, without backfilling it. A bot PR assigned to
 `saattrupdan` aligns the package version, exact Slopo pin, lock and both examples.
 Explicitly dispatched CI gates a head-SHA-guarded merge, followed by main CI and an
 immutable matching GitHub tag/release. Privileged jobs use trusted main code and
