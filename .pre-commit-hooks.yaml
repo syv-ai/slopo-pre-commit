@@ -2,7 +2,5 @@
   name: Slopo duplicate-code analysis
   entry: slopo-pre-commit
   language: python
-  language_version: python3.12
-  additional_dependencies: [slopo==0.5.1]
   pass_filenames: false
   require_serial: true

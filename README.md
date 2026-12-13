@@ -40,12 +40,33 @@ models avoid sending code to a third party. For remote providers, set credential
 using Slopo's supported `SLOPO_EMBEDDING_API_KEY` environment variable or the
 provider's environment variables; do not commit secrets. Remote embedding providers
 receive source-code content, so assess their data-handling and privacy terms before
-using them. The hook performs no extra service/network readiness checks.
+using them. Configure providers in order with repeated hook arguments. The first provider that
+answers a bounded embeddings readiness request is used for the entire analysis; the
+request uses harmless fixed text. Provider order explicitly consents to sending source
+to the selected endpoint. For example, try a local endpoint before OpenAI:
+
+```yaml
+      - id: slopo
+        args:
+          - --embedding
+          - http://localhost:11434/v1
+          - unclemusclez/jina-embeddings-v2-base-code
+          - "768"
+          - --embedding
+          - https://api.openai.com/v1
+          - text-embedding-3-small
+          - "1536"
+          - OPENAI_API_KEY
+```
+
+The API-key variable name is optional. Only explicitly named environment variables
+are used; endpoints without one are called without authentication. Providers are
+probed before analysis and are not changed mid-analysis.
 
 ## GitHub Actions
 
-This example runs a local OpenAI-compatible Ollama endpoint in CI, pulls the model,
-and then runs the pinned hook:
+This example runs Ollama in CI, waits for service readiness, and then runs the pinned
+hook:
 
 ```yaml
 name: Slopo
@@ -63,6 +84,11 @@ jobs:
       - run: curl -fsSL https://ollama.com/install.sh | sh
       - run: ollama serve &
       - run: ollama pull unclemusclez/jina-embeddings-v2-base-code
+      - run: |
+          for attempt in $(seq 1 30); do
+            curl -fsS http://localhost:11434/api/tags >/dev/null && break
+            sleep 1
+          done
       - run: pre-commit run --all-files
 ```
 
