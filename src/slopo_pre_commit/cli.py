@@ -20,6 +20,39 @@ _SUMMARY = re.compile(
     r"([0-9]+(?:\.[0-9]+)?%) \(([0-9]+)\/([0-9]+) units flagged as similar\)$",
     re.MULTILINE,
 )
+_DEFAULT_EXCLUDES = [
+    f"**/{directory}/**"
+    for directory in (
+        ".git",
+        ".hg",
+        ".svn",
+        ".venv",
+        "venv",
+        "env",
+        "node_modules",
+        "vendor",
+        ".slopo",
+        ".slopo-check-*",
+        "build",
+        "dist",
+        "__pycache__",
+        ".cache",
+        ".tox",
+        ".nox",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".eggs",
+        "*.egg-info",
+        "site-packages",
+        "__pypackages__",
+        "htmlcov",
+        ".direnv",
+        ".next",
+        ".nuxt",
+        ".output",
+    )
+]
 _CLEAN_OUTCOMES = {
     "No similar pairs found.",
     "No similar code units found for configured similarity and rerank thresholds.",
@@ -30,44 +63,90 @@ _CLEAN_OUTCOMES = {
 def main() -> int:
     """Run Slopo using the selected config in the current repository."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--config", default="slopo.conf.yaml")
+    parser.add_argument("--config", type=Path, help="Optional Slopo YAML configuration")
+    parser.add_argument(
+        "--source-dir", type=Path, help="Source tree relative to the repository"
+    )
+    parser.add_argument(
+        "--exclude",
+        action="append",
+        default=[],
+        help="Append a gitignore-style source exclusion",
+    )
+    parser.add_argument(
+        "--ignore-file", type=Path, help="Reviewed Slopo duplicate exceptions"
+    )
     parser.add_argument("--embedding", action="append", nargs="+")
     args = parser.parse_args()
     try:
         providers = _parse_providers(args.embedding) if args.embedding else None
     except ValueError as error:
         parser.error(str(error))
-    return run_check(Path.cwd(), Path(args.config), providers)
+    return run_check(
+        Path.cwd(),
+        args.config,
+        providers,
+        source_dir=args.source_dir,
+        exclude=args.exclude,
+        ignore_file=args.ignore_file,
+    )
 
 
 def run_check(
     repository: Path,
-    config_path: Path,
+    config_path: Path | None = None,
     providers: list[tuple[str, str, int, str | None]] | None = None,
+    *,
+    source_dir: Path | None = None,
+    exclude: list[str] | None = None,
+    ignore_file: Path | None = None,
 ) -> int:
     """Execute Slopo and fail on unignored duplicates or unavailable providers.
 
     Args:
         repository: Project root containing the configuration and source tree.
-        config_path: Configuration path, absolute or relative to the project root.
+        config_path: Optional configuration path relative to the project root.
+            An existing slopo.conf.yaml is used automatically; otherwise scan the
+            repository with tooling, vendor and cache directories excluded.
         providers: Ordered OpenAI-compatible endpoints; each includes an optional
-            environment variable name for its API key.
+            environment variable name for its API key. Required without a config.
+        source_dir: Override the source path, relative to the project root.
+        exclude: Append gitignore-style patterns relative to the source directory.
+        ignore_file: Override the reviewed exceptions path, relative to the root.
 
     Returns:
         Zero for a proven clean analysis, otherwise one.
     """
     repository = repository.resolve()
-    config_path = (repository / config_path).resolve()
     try:
-        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        if not isinstance(config, dict):
-            raise TypeError("configuration must be a YAML mapping")
+        config = _load_config(repository, config_path)
+        if source_dir is not None:
+            config["source_dir"] = str(source_dir)
+        if exclude:
+            exclusions = config.get("source_dir_exclude", [])
+            if not isinstance(exclusions, list):
+                raise TypeError("source_dir_exclude must be a list")
+            config["source_dir_exclude"] = [*exclusions, *exclude]
+        if ignore_file is not None:
+            config["ignore_file"] = str(ignore_file)
         source = config.get("source_dir")
         if not isinstance(source, str) or not source:
             raise ValueError("configuration must set source_dir")
-        config["source_dir"] = str((repository / source).resolve())
-        if config.get("ignore_file"):
-            config["ignore_file"] = str((repository / config["ignore_file"]).resolve())
+        resolved_source = (repository / source).resolve()
+        if not resolved_source.is_dir():
+            raise ValueError(f"source_dir is not a directory: {resolved_source}")
+        config["source_dir"] = str(resolved_source)
+        if providers is None and not config.get("embedding_model"):
+            raise ValueError(
+                "No embedding provider configured: supply --embedding "
+                "BASE_URL MODEL DIMENSIONS [API_KEY_ENV], or use a Slopo config "
+                "with native embedding settings"
+            )
+        configured_ignore = config.get("ignore_file")
+        if configured_ignore:
+            if not isinstance(configured_ignore, str):
+                raise TypeError("ignore_file must be a path string")
+            config["ignore_file"] = str((repository / configured_ignore).resolve())
         if providers is not None:
             provider = _select_provider(providers)
             if provider is None:
@@ -76,10 +155,10 @@ def run_check(
             config.pop("embedding_api_key", None)
             config["embedding_model"] = f"openai/{model}"
             config["embedding_dimensions"] = dimensions
-            config["embedding_params"] = {
-                **config.get("embedding_params", {}),
-                "api_base": base_url,
-            }
+            embedding_params = config.get("embedding_params", {})
+            if not isinstance(embedding_params, dict):
+                raise TypeError("embedding_params must be a mapping")
+            config["embedding_params"] = {**embedding_params, "api_base": base_url}
             child_env = os.environ.copy()
             child_env.pop("OPENAI_API_KEY", None)
             child_env.pop("SLOPO_EMBEDDING_API_KEY", None)
@@ -118,6 +197,21 @@ def run_check(
         print(f"Slopo setup failed: {error}", file=sys.stderr)
         return 1
     return 1
+
+
+def _load_config(repository: Path, config_path: Path | None) -> dict[str, object]:
+    """Read an explicit or existing default config without hiding invalid files.
+
+    Defaults are used only when no configuration file was supplied or found.
+    Configured projects retain their own source exclusions.
+    """
+    candidate = repository / (config_path or Path("slopo.conf.yaml"))
+    if config_path is None and not candidate.exists() and not candidate.is_symlink():
+        return {"source_dir": ".", "source_dir_exclude": list(_DEFAULT_EXCLUDES)}
+    config = yaml.safe_load(candidate.read_text(encoding="utf-8"))
+    if not isinstance(config, dict):
+        raise TypeError("configuration must be a YAML mapping")
+    return config
 
 
 def _parse_providers(values: list[list[str]]) -> list[tuple[str, str, int, str | None]]:
@@ -227,12 +321,20 @@ def _select_provider(
 
 
 def _cache_directory(repository: Path, config: dict[str, object]) -> Path:
-    """Return a stable cache isolated to this repository and embedding config."""
-    embedding_config = {
+    """Isolate cached units and vectors by checkout, source and indexing settings."""
+    cache_config = {
         key: config.get(key)
-        for key in ("embedding_model", "embedding_dimensions", "embedding_params")
+        for key in (
+            "source_dir",
+            "embedding_model",
+            "embedding_dimensions",
+            "embedding_params",
+        )
     }
-    identity = f"{repository}|{json.dumps(embedding_config, sort_keys=True)}"
+    cache_config["body_node_count_threshold"] = config.get(
+        "body_node_count_threshold", 10
+    )
+    identity = f"{repository}|{json.dumps(cache_config, sort_keys=True)}"
     digest = hashlib.sha256(identity.encode()).hexdigest()[:12]
     local = repository / ".slopo"
     return (

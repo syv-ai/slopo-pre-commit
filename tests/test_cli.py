@@ -73,11 +73,13 @@ def test_supplied_config_credentials_and_cache_isolation(
     source.mkdir()
     inherited = tmp_path / "shared.db"
     config.write_text(config.read_text() + f"db_file: {inherited}\n", encoding="utf-8")
-    captured: list[tuple[list[str], dict[str, object]]] = []
+    captured: list[dict[str, str]] = []
 
     def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
         isolated = Path(command[command.index("--config") + 1])
-        captured.append((command, kwargs))
+        env = kwargs["env"]
+        assert isinstance(env, dict)
+        captured.append(env)
         assert "source_dir: " + str(source.resolve()) in isolated.read_text()
         assert "supplied-secret" in isolated.read_text()
         assert str(inherited) not in isolated.read_text()
@@ -87,7 +89,7 @@ def test_supplied_config_credentials_and_cache_isolation(
     monkeypatch.setenv("OPENAI_API_KEY", "consumer-key")
     assert run_check(tmp_path, config) == 0
     assert len(captured) == 3
-    assert all(call[1]["env"]["OPENAI_API_KEY"] == "consumer-key" for call in captured)
+    assert all(env["OPENAI_API_KEY"] == "consumer-key" for env in captured)
 
 
 def test_provider_order_key_isolation_and_cache_identity(
@@ -125,7 +127,9 @@ def test_provider_order_key_isolation_and_cache_identity(
         def run(
             command: list[str], **kwargs: object
         ) -> subprocess.CompletedProcess[str]:
-            captured.append(kwargs["env"])
+            env = kwargs["env"]
+            assert isinstance(env, dict)
+            captured.append(env)
             return subprocess.CompletedProcess(
                 command, 0, "No similar pairs found.\n", ""
             )
@@ -135,7 +139,10 @@ def test_provider_order_key_isolation_and_cache_identity(
         monkeypatch.setenv("OPENAI_API_KEY", "ambient-secret")
         monkeypatch.setenv("SLOPO_EMBEDDING_API_KEY", "prior-secret")
         original = dict(__import__("os").environ)
-        providers = [(endpoint, "first", 2, "NAMED_KEY"), (endpoint, "later", 2, None)]
+        providers: list[tuple[str, str, int, str | None]] = [
+            (endpoint, "first", 2, "NAMED_KEY"),
+            (endpoint, "later", 2, None),
+        ]
         assert run_check(tmp_path, config, providers) == 0
         assert len(requests) == 1
         assert requests[0]["auth"] == "Bearer named-secret"
@@ -192,6 +199,7 @@ def _successful_stages(output: str):
     "change",
     [
         {"embedding_model": "openai/changed-model"},
+        {"body_node_count_threshold": 20},
         {"embedding_dimensions": 3},
         {"embedding_params": {"api_base": "http://127.0.0.1:9001/v1"}},
     ],
@@ -241,3 +249,38 @@ def test_config_only_embedding_changes_isolate_cache(
     for path in (original, changed):
         assert (path.parent / "slopo.db").read_text() == "cached embedding"
         assert (path.parent / "report" / "result.html").is_file()
+
+
+@pytest.mark.parametrize(
+    ("config_text", "args", "diagnostic"),
+    [
+        (None, [], "--embedding"),
+        (None, ["--config", "missing.yaml"], "missing.yaml"),
+        ("source_dir: .\n", ["--config", "missing.yaml"], "missing.yaml"),
+        ("[invalid", [], "Slopo setup failed"),
+        ("[]", ["--config", "slopo.conf.yaml"], "mapping"),
+        (None, ["--source-dir", "missing"], "source_dir"),
+    ],
+)
+def test_setup_errors_do_not_start_pipeline_or_create_config(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    config_text: str | None,
+    args: list[str],
+    diagnostic: str,
+) -> None:
+    config = tmp_path / "slopo.conf.yaml"
+    if config_text is not None:
+        config.write_text(config_text)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(sys, "argv", ["slopo-pre-commit", *args])
+
+    def unexpected_pipeline(*args: object, **kwargs: object) -> None:
+        pytest.fail("Setup errors must not run Slopo")
+
+    monkeypatch.setattr(subprocess, "run", unexpected_pipeline)
+    assert main() == 1
+    assert diagnostic in capsys.readouterr().err
+    assert config.exists() == (config_text is not None)
+    assert not (tmp_path / ".slopo").exists()
