@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import urllib.error
 import urllib.request
@@ -29,6 +30,7 @@ def main() -> None:
     parser.add_argument("--directory", type=Path, default=Path("metadata"))
     parser.add_argument("--reconcile-only", action="store_true")
     parser.add_argument("--run-id", type=int)
+    parser.add_argument("--wait", action="store_true")
     args = parser.parse_args()
     enabled = os.environ.get("SLOPO_AUTOMATION_ENABLED", "") in ("", "true")
     github = GitHub(os.environ["GITHUB_REPOSITORY"])
@@ -44,6 +46,8 @@ def main() -> None:
                 stream.write(f"base={base}\ntarget={target}\n")
         return
     if args.command == "finish" and enabled:
+        if args.wait:
+            wait_for_ci(github, args.run_id)
         finish(github, args.run_id, write=args.dry_run == "false")
         return
     if not enabled or args.dry_run != "false":
@@ -271,7 +275,27 @@ class GitHub:
         return result
 
     def dispatch(self, branch: str) -> None:
-        self.api("/actions/workflows/ci.yml/dispatches", "POST", {"ref": branch})
+        """Dispatch CI and hand its exact run ID to the trusted-main coordinator.
+
+        Raises:
+            ValueError:
+                GitHub did not return a positive integer workflow run ID.
+            subprocess.CalledProcessError:
+                Either dispatch failed; reconciliation can retry without edits.
+        """
+        result = self.api(
+            "/actions/workflows/ci.yml/dispatches",
+            "POST",
+            {"ref": branch, "return_run_details": True},
+        )
+        run_id = positive_run_id(
+            result.get("workflow_run_id") if isinstance(result, dict) else None
+        )
+        self.api(
+            "/actions/workflows/slopo-release.yml/dispatches",
+            "POST",
+            {"ref": "main", "inputs": {"run_id": str(run_id)}},
+        )
 
     def pull(self):
         pulls = self.api(
@@ -394,12 +418,60 @@ def propose(github: GitHub, directory: Path | None, base: str) -> None:
     github.dispatch(BRANCH)
 
 
+def positive_run_id(value: object) -> int:
+    """Validate an actual positive integer before using it in a run URL.
+
+    Args:
+        value:
+            A parsed CLI integer or GitHub's JSON workflow_run_id, never a string.
+
+    Returns:
+        The validated run ID.
+
+    Raises:
+        ValueError:
+            The value is missing, boolean, non-integer or non-positive.
+    """
+    if type(value) is not int or value <= 0:
+        raise ValueError("Expected a positive integer CI run ID")
+    return value
+
+
+def wait_for_ci(github: GitHub, run_id: int) -> None:
+    """Wait read-only for terminal CI, polling every two minutes for 12 minutes.
+
+    Completion is not approval: callers must still use finish to validate success,
+    repository, workflow, branch, SHA and metadata before any privileged action.
+
+    Args:
+        github:
+            Repository-scoped GitHub adapter used only for reads.
+        run_id:
+            Positive integer identifying the exact dispatched CI run.
+
+    Raises:
+        ValueError:
+            The run ID is invalid.
+        TimeoutError:
+            CI is still non-terminal after the bounded wait; no writes occur.
+    """
+    run_id = positive_run_id(run_id)
+    for attempt in range(7):
+        run = github.api(f"/actions/runs/{run_id}")
+        if run["status"] == "completed":
+            return
+        if attempt < 6:
+            time.sleep(120)
+    raise TimeoutError("CI did not complete within 12 minutes")
+
+
 def finish(github: GitHub, run_id: int, *, write: bool = False) -> None:
     """Merge or release only the current immutable SHA of verified own-repo CI.
 
     This function reads candidate metadata as data and never executes its code.
     All checks are repeated in the fresh privileged job to reject stale evidence.
     """
+    run_id = positive_run_id(run_id)
     run = github.api(f"/actions/runs/{run_id}")
     workflow = github.api("/actions/workflows/ci.yml")
     if (

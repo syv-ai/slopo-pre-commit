@@ -56,6 +56,7 @@ class Repository(automation.GitHub):
         self.refs = {"main": BASE}
         self.pr = None
         self.run = None
+        self.runs = {}
         self.tags = {}
         self.releases = {}
         self.writes = []
@@ -64,6 +65,7 @@ class Repository(automation.GitHub):
         self.behind = 0
         self.merge_allowed = True
         self.fail_dispatch = False
+        self.fail_coordinator = False
         self.commit_author = BOT
         self.created_commits = 0
 
@@ -94,7 +96,7 @@ class Repository(automation.GitHub):
         if path == "/actions/workflows/ci.yml":
             return {"id": 123}
         if path.startswith("/actions/runs/"):
-            return copy.deepcopy(self.run)
+            return copy.deepcopy(self.runs[int(path.removeprefix("/actions/runs/"))])
         if path.startswith("/compare/"):
             return {
                 "status": "ahead" if not self.behind else "diverged",
@@ -146,7 +148,22 @@ class Repository(automation.GitHub):
         if path == "/actions/workflows/ci.yml/dispatches" and method == "POST":
             if self.fail_dispatch:
                 raise ValueError("Dispatch unavailable")
+            assert body["return_run_details"] is True
             self.set_run(body["ref"])
+            return {
+                "workflow_run_id": self.run["id"],
+                "run_url": f"https://api.github.com/repos/{REPOSITORY}/actions/runs/{self.run['id']}",
+                "html_url": f"https://github.com/{REPOSITORY}/actions/runs/{self.run['id']}",
+            }
+        if (
+            path == "/actions/workflows/slopo-release.yml/dispatches"
+            and method == "POST"
+        ):
+            if self.fail_coordinator:
+                raise ValueError("Coordinator unavailable")
+            assert body["ref"] == "main"
+            assert type(body["inputs"]["run_id"]) is str
+            assert int(body["inputs"]["run_id"]) in self.runs
             return None
         if path == "/pulls/1/merge" and method == "PUT":
             if not self.merge_allowed or body["sha"] != self.pr["head"]["sha"]:
@@ -171,6 +188,7 @@ class Repository(automation.GitHub):
     def set_run(self, branch: str) -> None:
         """Record a completed dispatch for the branch's immutable current SHA."""
         self.run = {
+            "id": len(self.runs) + 1,
             "workflow_id": 123,
             "path": ".github/workflows/ci.yml",
             "status": "completed",
@@ -182,6 +200,7 @@ class Repository(automation.GitHub):
             "event": "workflow_dispatch",
             "actor": {"login": BOT},
         }
+        self.runs[self.run["id"]] = self.run
 
 
 @pytest.fixture
@@ -507,10 +526,10 @@ def test_recovery_dispatches_pending_pr_and_merged_main(
     automation.propose(repository, tmp_path / "absent", BASE)
     assert repository.run is not None
     assert repository.run["head_sha"] == MERGED
-    automation.finish(repository, 2, write=True)
+    automation.finish(repository, repository.run["id"], write=True)
     del repository.releases["v0.9.1"]
     automation.propose(repository, tmp_path / "absent", BASE)
-    automation.finish(repository, 3, write=True)
+    automation.finish(repository, repository.run["id"], write=True)
     assert repository.releases["v0.9.1"]["target_commitish"] == MERGED
 
 
@@ -612,7 +631,16 @@ def test_failed_preparation_recovers_ci_without_consuming_stale_artifact(
         assert repository.run["head_branch"] == branch
         assert repository.run["head_sha"] == repository.refs[branch]
         assert repository.writes == [
-            ("/actions/workflows/ci.yml/dispatches", "POST", {"ref": branch})
+            (
+                "/actions/workflows/ci.yml/dispatches",
+                "POST",
+                {"ref": branch, "return_run_details": True},
+            ),
+            (
+                "/actions/workflows/slopo-release.yml/dispatches",
+                "POST",
+                {"ref": "main", "inputs": {"run_id": str(repository.run["id"])}},
+            ),
         ]
         assert repository.snapshots[repository.refs[branch]] == files("0.9.1", "0.9.1")
     assert repository.tags == {}
@@ -668,3 +696,159 @@ def test_unpublished_pypi_release_is_unavailable(
 
     monkeypatch.setattr(automation.urllib.request, "urlopen", missing)
     assert not automation.pypi_usable("0.9.1")
+
+
+def test_dispatch_hands_returned_ci_run_to_trusted_main(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requests = []
+
+    def gh(command, *, input, text, capture_output, check):
+        requests.append((command[-3], json.loads(input)))
+        response = '{"workflow_run_id": 987654321}' if len(requests) == 1 else ""
+        return subprocess.CompletedProcess(command, 0, stdout=response)
+
+    monkeypatch.delenv("SLOPO_AUTOMATION_ENABLED", raising=False)
+    monkeypatch.setattr(subprocess, "run", gh)
+    automation.GitHub(REPOSITORY).dispatch("automation/slopo")
+
+    assert requests == [
+        (
+            f"/repos/{REPOSITORY}/actions/workflows/ci.yml/dispatches",
+            {"ref": "automation/slopo", "return_run_details": True},
+        ),
+        (
+            f"/repos/{REPOSITORY}/actions/workflows/slopo-release.yml/dispatches",
+            {"ref": "main", "inputs": {"run_id": "987654321"}},
+        ),
+    ]
+
+
+@pytest.mark.parametrize("run_id", [None, 0, -1, True, 1.5, "123", "1;echo unsafe"])
+def test_invalid_dispatch_run_id_never_starts_coordinator(
+    monkeypatch: pytest.MonkeyPatch, run_id: object
+) -> None:
+    requests = []
+
+    def gh(command, *, input, text, capture_output, check):
+        requests.append(command)
+        return subprocess.CompletedProcess(
+            command, 0, stdout=json.dumps({"workflow_run_id": run_id})
+        )
+
+    monkeypatch.delenv("SLOPO_AUTOMATION_ENABLED", raising=False)
+    monkeypatch.setattr(subprocess, "run", gh)
+    with pytest.raises(ValueError):
+        automation.GitHub(REPOSITORY).dispatch("main")
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize("run_id", ["0", "-1", "1.5", "not-an-int", "1;echo unsafe"])
+def test_cli_rejects_invalid_run_id_without_writes(
+    repository: Repository, cli: c.Callable[..., None], run_id: str
+) -> None:
+    with pytest.raises((ValueError, SystemExit)):
+        cli("finish", "--wait", "--dry-run", "false", "--run-id", run_id)
+    assert repository.writes == []
+
+
+def test_queued_ci_is_verified_read_only_then_revalidated_before_publication(
+    repository: Repository,
+    cli: c.Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository.snapshots[BASE] = files("0.9.1", "0.9.1")
+    repository.set_run("main")
+    repository.run.update(status="queued", conclusion=None)
+    states = iter(["in_progress", "completed"])
+
+    def progress(seconds: float) -> None:
+        repository.run["status"] = next(states)
+        if repository.run["status"] == "completed":
+            repository.run["conclusion"] = "success"
+
+    monkeypatch.setattr(automation.time, "sleep", progress)
+    cli("finish", "--wait", "--run-id", "1")
+    assert repository.writes == []
+    repository.run["path"] = ".github/workflows/other.yml"
+    with pytest.raises(ValueError):
+        cli("finish", "--dry-run", "false", "--run-id", "1")
+    assert repository.writes == []
+    repository.run["path"] = ".github/workflows/ci.yml"
+    cli("finish", "--dry-run", "false", "--run-id", "1")
+    assert repository.releases["v0.9.1"]["target_commitish"] == BASE
+
+
+@pytest.mark.parametrize("outcome", ["failure", "timed_out", "fork", "path"])
+def test_terminal_failed_or_untrusted_ci_cannot_publish_after_wait(
+    repository: Repository,
+    cli: c.Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
+) -> None:
+    repository.snapshots[BASE] = files("0.9.1", "0.9.1")
+    repository.set_run("main")
+    repository.run.update(status="queued", conclusion=None)
+
+    def complete(seconds: float) -> None:
+        repository.run.update(status="completed", conclusion="success")
+        if outcome == "fork":
+            repository.run["head_repository"]["full_name"] = "attacker/fork"
+        elif outcome == "path":
+            repository.run["path"] = ".github/workflows/other.yml"
+        else:
+            repository.run["conclusion"] = outcome
+
+    monkeypatch.setattr(automation.time, "sleep", complete)
+    with pytest.raises(ValueError):
+        cli("finish", "--wait", "--dry-run", "false", "--run-id", "1")
+    assert repository.writes == []
+    assert repository.releases == {}
+
+
+def test_ci_wait_times_out_without_publication(
+    repository: Repository,
+    cli: c.Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository.set_run("main")
+    repository.run.update(status="in_progress", conclusion=None)
+    sleeps = []
+    monkeypatch.setattr(automation.time, "sleep", sleeps.append)
+    with pytest.raises(TimeoutError):
+        cli("finish", "--wait", "--dry-run", "false", "--run-id", "1")
+    assert 0 < sum(sleeps) <= 15 * 60
+    assert repository.writes == []
+    assert repository.releases == {}
+
+
+@pytest.mark.parametrize("stage", ["pr", "main"])
+def test_coordinator_dispatch_failure_retries_without_losing_metadata(
+    repository: Repository, tmp_path: Path, stage: str
+) -> None:
+    directory = artifact(tmp_path / "metadata")
+    automation.propose(repository, directory, BASE)
+    repository.fail_coordinator = True
+    with pytest.raises(ValueError, match="Coordinator unavailable"):
+        if stage == "main":
+            automation.finish(repository, repository.run["id"], write=True)
+        else:
+            for path, content in files("0.10.0", "0.10.0").items():
+                (directory / path).write_text(content)
+            automation.propose(repository, directory, BASE)
+    branch = "automation/slopo" if stage == "pr" else "main"
+    head = repository.refs[branch]
+    expected = files("0.10.0", "0.10.0") if stage == "pr" else files("0.9.1", "0.9.1")
+    assert repository.snapshots[head] == expected
+    repository.fail_coordinator = False
+    repository.writes.clear()
+    automation.propose(repository, None, BASE)
+    assert repository.refs[branch] == head
+    assert repository.snapshots[head] == expected
+    assert repository.writes[-1] == (
+        "/actions/workflows/slopo-release.yml/dispatches",
+        "POST",
+        {"ref": "main", "inputs": {"run_id": str(repository.run["id"])}},
+    )
+    assert repository.tags == {}
+    assert repository.releases == {}
