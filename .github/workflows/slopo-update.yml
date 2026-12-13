@@ -17,7 +17,7 @@ jobs:
       base: ${{ steps.inspect.outputs.base }}
       target: ${{ steps.inspect.outputs.target }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: main
           persist-credentials: false
@@ -33,11 +33,11 @@ jobs:
     if: vars.SLOPO_AUTOMATION_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.dry_run == false) && needs.inspect.outputs.target != ''
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.inspect.outputs.base }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
         with:
           python-version: '3.12'
       - name: Resolve metadata in isolation
@@ -54,7 +54,7 @@ jobs:
           git commit -m 'chore: validate candidate metadata locally'
           uv sync --locked --all-groups
           uv run --locked pytest
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         id: upload
         with:
           name: slopo-metadata
@@ -77,11 +77,11 @@ jobs:
       issues: write
       actions: write
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: main
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         if: needs.prepare.result == 'success' && needs.prepare.outputs.artifact_id != ''
         with:
           name: slopo-metadata
