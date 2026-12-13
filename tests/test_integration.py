@@ -371,3 +371,30 @@ def test_args_only_reviewed_exceptions_are_resolved_from_repository(
         assert second.returncode == 0, second.stdout + second.stderr
         assert not (tmp_path / "slopo.ignore.txt").exists()
         assert not (tmp_path / "slopo.conf.yaml").exists()
+
+
+def test_blank_config_exclusions_accept_cli_exclusions(tmp_path: Path) -> None:
+    """An empty configured exclusion list still accepts CLI exclusion patterns."""
+    project(tmp_path)
+    (tmp_path / "slopo.conf.yaml").write_text(
+        "source_dir: source\nsource_dir_exclude:\n", encoding="utf-8"
+    )
+    excluded = tmp_path / "source" / "tests"
+    excluded.mkdir()
+    (excluded / "duplicate.py").write_text(
+        (tmp_path / "source" / "example.py").read_text(), encoding="utf-8"
+    )
+    with endpoint() as selected:
+        result = run_cli(
+            tmp_path,
+            [
+                "--embedding",
+                selected.url,
+                "local-code",
+                "2",
+                "--exclude",
+                "**/tests/**",
+            ],
+        )
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert "Slopo passed" in result.stdout

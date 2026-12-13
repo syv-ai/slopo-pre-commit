@@ -123,7 +123,9 @@ def run_check(
         if source_dir is not None:
             config["source_dir"] = str(source_dir)
         if exclude:
-            exclusions = config.get("source_dir_exclude", [])
+            exclusions = config.get("source_dir_exclude")
+            if exclusions is None:
+                exclusions = []
             if not isinstance(exclusions, list):
                 raise TypeError("source_dir_exclude must be a list")
             config["source_dir_exclude"] = [*exclusions, *exclude]
