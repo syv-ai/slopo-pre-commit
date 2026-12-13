@@ -20,7 +20,7 @@ BOT = "github-actions[bot]"
 
 
 def main() -> None:
-    """Run read-only by default; writes require both explicit opt-ins."""
+    """Default to enabled automation, with writes requiring dry-run false."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("inspect", "prepare", "propose", "finish"))
     parser.add_argument("--dry-run", choices=("true", "false"), default="true")
@@ -30,9 +30,10 @@ def main() -> None:
     parser.add_argument("--reconcile-only", action="store_true")
     parser.add_argument("--run-id", type=int)
     args = parser.parse_args()
+    enabled = os.environ.get("SLOPO_AUTOMATION_ENABLED", "") in ("", "true")
     github = GitHub(os.environ["GITHUB_REPOSITORY"])
     if args.command == "inspect":
-        if os.environ.get("SLOPO_AUTOMATION_ENABLED") != "true":
+        if not enabled:
             print("Slopo automation is disabled; inspection only.")
         base = github.head("main")
         current = metadata(github.files(base))[1]
@@ -42,13 +43,10 @@ def main() -> None:
             with Path(output).open("a") as stream:
                 stream.write(f"base={base}\ntarget={target}\n")
         return
-    if (
-        args.command == "finish"
-        and os.environ.get("SLOPO_AUTOMATION_ENABLED") == "true"
-    ):
+    if args.command == "finish" and enabled:
         finish(github, args.run_id, write=args.dry_run == "false")
         return
-    if os.environ.get("SLOPO_AUTOMATION_ENABLED") != "true" or args.dry_run != "false":
+    if not enabled or args.dry_run != "false":
         print("Slopo automation is disabled or dry-run; no mutations.")
         return
     if args.command == "prepare":
@@ -219,7 +217,10 @@ class GitHub:
 
     def api(self, path: str, method: str = "GET", body: dict | None = None):
         """Fail visibly on policy denials; never bypass branch protections."""
-        if method != "GET" and os.environ.get("SLOPO_AUTOMATION_ENABLED") != "true":
+        if method != "GET" and os.environ.get("SLOPO_AUTOMATION_ENABLED", "") not in (
+            "",
+            "true",
+        ):
             raise ValueError("Automation is disabled")
         command = ["gh", "api", "--method", method, self.prefix + path]
         if path.startswith("/repos/"):

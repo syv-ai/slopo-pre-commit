@@ -10,7 +10,8 @@ permissions:
 jobs:
   verify:
     if: >-
-      vars.SLOPO_AUTOMATION_ENABLED == 'true' &&
+      (vars.SLOPO_AUTOMATION_ENABLED == '' ||
+       (vars.SLOPO_AUTOMATION_ENABLED == 'true' && fromJSON(vars.SLOPO_AUTOMATION_ENABLED))) &&
       github.event.workflow_run.conclusion == 'success' &&
       github.event.workflow_run.repository.full_name == github.repository &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -33,7 +34,9 @@ jobs:
         run: python3 scripts/slopo_automation.py finish --run-id "$RUN_ID"
   publish:
     needs: verify
-    if: vars.SLOPO_AUTOMATION_ENABLED == 'true'
+    if: >-
+      (vars.SLOPO_AUTOMATION_ENABLED == '' ||
+       (vars.SLOPO_AUTOMATION_ENABLED == 'true' && fromJSON(vars.SLOPO_AUTOMATION_ENABLED)))
     runs-on: ubuntu-24.04
     concurrency:
       group: slopo-writer
