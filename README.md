@@ -97,47 +97,6 @@ embedding settings in `slopo.conf.yaml`. Native provider credentials follow Slop
 conventions. Redirect refusal applies to LiteLLM's synchronous OpenAI-compatible
 transport; other native transports retain their own behaviour.
 
-## GitHub Actions
-
-This runs the same hook with the recommended local Jina model and the configuration
-above. The Docker server downloads the GGUF model when it starts:
-
-```yaml
-name: Slopo
-on: [push, pull_request]
-jobs:
-  slopo:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - run: python -m pip install pre-commit
-      - run: |
-          docker run -d --name llama-server -p 127.0.0.1:8080:8080 \
-            ghcr.io/ggml-org/llama.cpp:server \
-            -hf jinaai/jina-code-embeddings-0.5b-GGUF:IQ4_XS \
-            --embedding --pooling last --ctx-size 32768 \
-            --alias jina-code-embeddings-0.5b --host 0.0.0.0 --port 8080
-      - run: |
-          for attempt in $(seq 1 120); do
-            if curl -fsS --max-time 2 http://localhost:8080/health; then
-              exit 0
-            fi
-            sleep 2
-          done
-          docker logs llama-server
-          exit 1
-      - run: pre-commit run slopo --all-files
-```
-
-For remote providers, supply the named key through GitHub Actions secrets and the
-hook step's environment. No remote key is required for this local-only CI example.
-
 ## Development
 
 ```bash
