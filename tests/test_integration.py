@@ -252,7 +252,7 @@ def test_installed_remote_style_pre_commit_runs_full_pipeline(tmp_path: Path) ->
         tools = tmp_path / "system-bin"
         tools.mkdir()
         (tools / "git").symlink_to(git)
-        env["PATH"] += os.pathsep + str(tools)
+        env["PATH"] += os.pathsep + str(tools) + os.pathsep + os.defpath
         env["PRE_COMMIT_HOME"] = str(tmp_path / "hook-cache")
         result = subprocess.run(
             [sys.executable, "-m", "pre_commit", "run", "--all-files", "--verbose"],
