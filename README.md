@@ -7,9 +7,9 @@ failed stages, and unavailable embedding providers fail the check.
 
 ## Setup
 
-Requires Python 3.12 or later and an embedding service. Slopo 0.5.1 and its
-dependencies are installed in the isolated hook environment; the consuming project
-does not need Slopo or uv installed.
+Requires Python 3.12 or later and an embedding service. Slopo and its dependencies
+are installed in the isolated hook environment; the consuming project does not need
+Slopo or uv installed.
 
 Commit a `slopo.conf.yaml` describing the source tree:
 
