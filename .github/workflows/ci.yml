@@ -22,8 +22,6 @@ jobs:
                   name: package installation smoke test
                   entry: slopo-pre-commit --help
                   language: python
-                  additional_dependencies:
-                    - .
                   pass_filenames: false
                   always_run: true
           EOF
