@@ -34,7 +34,7 @@ Add this to `.pre-commit-config.yaml` to use only the local Jina model:
 ```yaml
 repos:
   - repo: https://github.com/syv-ai/slopo-pre-commit
-    rev: v0.2.0
+    rev: v0.9.1
     hooks:
       - id: slopo
         args:
@@ -55,7 +55,7 @@ source code when selected; omit the second provider to keep embeddings local.
 ```yaml
 repos:
   - repo: https://github.com/syv-ai/slopo-pre-commit
-    rev: v0.2.0
+    rev: v0.9.1
     hooks:
       - id: slopo
         args:

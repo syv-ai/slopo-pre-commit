@@ -4,14 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "slopo-pre-commit"
-version = "0.2.0"
+version = "0.9.1"
 description = "Pre-commit hook for Slopo duplicate-code analysis"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "AGPL-3.0-only"
 authors = [{ name = "Syv AI" }]
 dependencies = [
-    "slopo==0.5.1",
+    "slopo==0.9.1",
     "pyyaml>=6,<7",
     "httpx>=0.28,<1",
 ]
