@@ -45,16 +45,10 @@ repos:
     rev: v0.1.0
     hooks:
       - id: slopo
-        args:
-          - --embedding
-          - http://localhost:8080/v1
-          - jina-code-embeddings-0.5b
-          - "896"
-          - --embedding
-          - https://api.openai.com/v1
-          - text-embedding-3-small
-          - "1536"
-          - OPENAI_API_KEY
+        entry: >-
+          slopo-pre-commit
+          --embedding http://localhost:8080/v1 jina-code-embeddings-0.5b 896
+          --embedding https://api.openai.com/v1 text-embedding-3-small 1536 OPENAI_API_KEY
 ```
 
 Each repeatable `--embedding` takes `BASE_URL MODEL DIMENSIONS [API_KEY_ENV]`.
@@ -67,7 +61,7 @@ Set `OPENAI_API_KEY` in your environment to enable the optional OpenAI fallback.
 No API key is needed for the local llama.cpp server. Never commit API keys.
 
 Run `pre-commit install`, then `pre-commit run slopo --all-files`.
-Use `args: [--config, path/to/slopo.conf.yaml, ...]` for another config path.
+Add `--config path/to/slopo.conf.yaml` to `entry` for another config path.
 Add `.slopo/` and `.slopo-check-*/` to your `.gitignore`. The hook prints the report
 location and isolates caches by checkout and embedding configuration. Configure
 Slopo thresholds, exclusions, and reviewed duplicate exceptions in its config.
