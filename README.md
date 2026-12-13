@@ -115,4 +115,4 @@ installing dependencies requires package-index access.
 
 ## License
 
-MIT. Maintained by [Syv AI](https://github.com/syv-ai).
+MIT. Maintained by [Syv AI](https://syv.ai).
