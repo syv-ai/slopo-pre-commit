@@ -27,6 +27,7 @@ def main() -> None:
     parser.add_argument("--target", default="")
     parser.add_argument("--base", default="")
     parser.add_argument("--directory", type=Path, default=Path("metadata"))
+    parser.add_argument("--reconcile-only", action="store_true")
     parser.add_argument("--run-id", type=int)
     args = parser.parse_args()
     github = GitHub(os.environ["GITHUB_REPOSITORY"])
@@ -53,7 +54,7 @@ def main() -> None:
     if args.command == "prepare":
         prepare(Path.cwd(), args.directory, args.target)
     elif args.command == "propose":
-        propose(github, args.directory, args.base)
+        propose(github, None if args.reconcile_only else args.directory, args.base)
 
 
 def version(value: str) -> tuple[int, int, int]:
@@ -292,13 +293,16 @@ class GitHub:
         return pull
 
 
-def propose(github: GitHub, directory: Path, base: str) -> None:
-    """Reconcile pending CI first, then propose only allowlisted metadata."""
+def propose(github: GitHub, directory: Path | None, base: str) -> None:
+    """Reconcile CI; only a supplied validated artifact may create a proposal."""
     pull = github.pull()
     main_sha = github.head("main")
+    comparison = None
     if pull:
         comparison = github.api(f"/compare/{main_sha}...{pull['head']['sha']}")
-        if comparison["behind_by"] == 0:
+        if comparison["behind_by"] == 0 and (
+            directory is None or not directory.exists()
+        ):
             github.dispatch(BRANCH)
             print(f"Re-dispatched CI for pending PR #{pull['number']}")
             return
@@ -314,7 +318,7 @@ def propose(github: GitHub, directory: Path, base: str) -> None:
         github.dispatch("main")
         print("Re-dispatched main CI to recover publication")
         return
-    if not directory.exists():
+    if directory is None or not directory.exists():
         print("No newer usable upstream release")
         return
     if main_sha != base:
@@ -325,11 +329,28 @@ def propose(github: GitHub, directory: Path, base: str) -> None:
     target = validate_update(current, candidate)
     if not pypi_usable(target):
         raise ValueError("Target no longer usable on PyPI")
+    if pull and comparison is not None and comparison["behind_by"] == 0:
+        pending, _ = metadata(github.files(pull["head"]["sha"]), aligned=True)
+        if version(target) <= version(pending):
+            github.dispatch(BRANCH)
+            print(f"Re-dispatched CI for pending PR #{pull['number']}")
+            return
     existing = github.optional(f"/git/ref/heads/{BRANCH}")
     if existing:
         commit = github.api(f"/commits/{existing['object']['sha']}")
         if not commit["author"] or commit["author"]["login"] != BOT:
             raise ValueError("Refusing to overwrite a non-bot branch")
+        if pull and existing["object"]["sha"] != pull["head"]["sha"]:
+            raise ValueError("Automation branch does not match the pending PR")
+        if comparison is None:
+            comparison = github.api(
+                f"/compare/{main_sha}...{existing['object']['sha']}"
+            )
+        changed = comparison.get("files", [])
+        if not {item["filename"] for item in changed}.issubset(FILES) or any(
+            item["status"] != "modified" for item in changed
+        ):
+            raise ValueError("Refusing to overwrite non-metadata branch changes")
     tree = github.api(f"/git/commits/{main_sha}")["tree"]["sha"]
     entries = [
         {"path": path, "mode": "100644", "type": "blob", "content": candidate[path]}
@@ -347,7 +368,11 @@ def propose(github: GitHub, directory: Path, base: str) -> None:
             "parents": [main_sha],
         },
     )["sha"]
+    if github.head("main") != main_sha:
+        raise ValueError("Main advanced during validation")
     if existing:
+        if github.head(BRANCH) != existing["object"]["sha"]:
+            raise ValueError("Automation branch advanced during validation")
         github.api(f"/git/refs/heads/{BRANCH}", "PATCH", {"sha": sha, "force": True})
     else:
         github.api("/git/refs", "POST", {"ref": f"refs/heads/{BRANCH}", "sha": sha})

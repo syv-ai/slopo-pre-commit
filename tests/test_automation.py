@@ -65,6 +65,7 @@ class Repository(automation.GitHub):
         self.merge_allowed = True
         self.fail_dispatch = False
         self.commit_author = BOT
+        self.created_commits = 0
 
     def api(self, path: str, method: str = "GET", body: dict | None = None):
         if method != "GET":
@@ -108,8 +109,10 @@ class Repository(automation.GitHub):
             self.entries = {item["path"]: item["content"] for item in body["tree"]}
             return {"sha": "e" * 40}
         if path == "/git/commits" and method == "POST":
-            self.snapshots[CANDIDATE] = self.entries
-            return {"sha": CANDIDATE}
+            sha = f"{int(CANDIDATE, 16) + self.created_commits:040x}"
+            self.created_commits += 1
+            self.snapshots[sha] = self.entries
+            return {"sha": sha}
         if path == "/git/refs" and method == "POST":
             ref = body["ref"]
             if ref.startswith("refs/heads/"):
@@ -195,19 +198,23 @@ def artifact(directory: Path) -> Path:
 
 
 @pytest.mark.parametrize(
-    "enabled,dry_run", [("", "false"), ("false", "false"), ("true", "true")]
+    "enabled,dry_run",
+    [(None, "false"), ("", "false"), ("false", "false"), ("true", "true")],
 )
 @pytest.mark.parametrize("command", ["prepare", "propose"])
 def test_cli_requires_both_opt_ins(
-    tmp_path: Path, enabled: str, dry_run: str, command: str
+    tmp_path: Path, enabled: str | None, dry_run: str, command: str
 ) -> None:
     script = Path(__file__).resolve().parents[1] / "scripts/slopo_automation.py"
     env = dict(
         os.environ,
         GITHUB_REPOSITORY=REPOSITORY,
-        SLOPO_AUTOMATION_ENABLED=enabled,
         PATH="",
     )
+    if enabled is None:
+        env.pop("SLOPO_AUTOMATION_ENABLED", None)
+    else:
+        env["SLOPO_AUTOMATION_ENABLED"] = enabled
     result = subprocess.run(
         [sys.executable, str(script), command, "--dry-run", dry_run],
         cwd=tmp_path,
@@ -395,6 +402,111 @@ def test_recovery_dispatches_pending_pr_and_merged_main(
     automation.propose(repository, tmp_path / "absent", BASE)
     automation.finish(repository, 3, write=True)
     assert repository.releases["v0.9.1"]["target_commitish"] == MERGED
+
+
+def test_newer_prepared_target_replaces_pending_target_on_unchanged_main(
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    directory = artifact(tmp_path / "metadata")
+    automation.propose(repository, directory, BASE)
+    old_head = repository.pr["head"]["sha"]
+    for path, content in files("0.10.0", "0.10.0").items():
+        (directory / path).write_text(content)
+    monkeypatch.setattr(automation, "pypi_usable", lambda target: target == "0.10.0")
+
+    automation.propose(repository, directory, BASE)
+
+    assert repository.refs["main"] == BASE
+    assert repository.pr["number"] == 1
+    assert repository.pr["head"]["sha"] != old_head
+    assert repository.snapshots[repository.pr["head"]["sha"]] == files(
+        "0.10.0", "0.10.0"
+    )
+    assert repository.run["head_sha"] == repository.pr["head"]["sha"]
+
+
+@pytest.mark.parametrize("damage", ["code", "author", "head", "base", "artifact"])
+def test_pending_refresh_never_overwrites_divergent_or_unvalidated_work(
+    repository: Repository, tmp_path: Path, damage: str
+) -> None:
+    directory = artifact(tmp_path / "metadata")
+    automation.propose(repository, directory, BASE)
+    old_head = repository.refs["automation/slopo"]
+    for path, content in files("0.10.0", "0.10.0").items():
+        (directory / path).write_text(content)
+    if damage == "code":
+        repository.changed.append({"filename": "manual.py", "status": "added"})
+    elif damage == "author":
+        repository.commit_author = "someone"
+    elif damage == "head":
+        repository.refs["automation/slopo"] = MERGED
+    elif damage == "base":
+        repository.refs["main"] = MERGED
+        repository.snapshots[MERGED] = files()
+    else:
+        (directory / "README.md").write_text("Invalid metadata")
+    before = dict(repository.refs)
+    repository.writes.clear()
+
+    with pytest.raises(ValueError):
+        automation.propose(repository, directory, BASE)
+
+    assert repository.refs == before
+    assert repository.pr["head"]["sha"] == old_head
+    assert repository.writes == []
+
+
+@pytest.mark.parametrize("pending", ["pr", "main", "none"])
+def test_failed_preparation_recovers_ci_without_consuming_stale_artifact(
+    repository: Repository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    pending: str,
+) -> None:
+    directory = artifact(tmp_path / "metadata")
+    if pending == "pr":
+        automation.propose(repository, directory, BASE)
+    elif pending == "main":
+        repository.snapshots[BASE] = files("0.9.1", "0.9.1")
+    repository.run = None
+    repository.writes.clear()
+    for path, content in repository.snapshots[BASE].items():
+        (tmp_path / path).write_text(content)
+
+    def fail(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, ["uv", "lock"])
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(subprocess.CalledProcessError):
+        automation.prepare(tmp_path, tmp_path / "failed", "0.10.0")
+    for path, content in files("0.10.0", "0.10.0").items():
+        (directory / path).write_text(content)
+    monkeypatch.setattr(automation, "GitHub", lambda repository_name: repository)
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPOSITORY)
+    monkeypatch.setenv("SLOPO_AUTOMATION_ENABLED", "true")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["slopo_automation.py", "propose", "--dry-run", "false", "--reconcile-only"],
+    )
+
+    automation.main()
+
+    if pending == "none":
+        assert repository.run is None
+        assert repository.writes == []
+    else:
+        branch = "automation/slopo" if pending == "pr" else "main"
+        assert repository.run is not None
+        assert repository.run["head_branch"] == branch
+        assert repository.run["head_sha"] == repository.refs[branch]
+        assert repository.writes == [
+            ("/actions/workflows/ci.yml/dispatches", "POST", {"ref": branch})
+        ]
+        assert repository.snapshots[repository.refs[branch]] == files("0.9.1", "0.9.1")
+    assert repository.tags == {}
+    assert repository.releases == {}
 
 
 def test_main_advancement_refreshes_pending_metadata(
