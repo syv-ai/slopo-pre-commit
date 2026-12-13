@@ -1,11 +1,11 @@
 """Exercise metadata and unattended release outcomes without remote writes."""
 
 import base64
+import collections.abc as c
 import copy
 import importlib.util
 import io
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -197,34 +197,121 @@ def artifact(directory: Path) -> Path:
     return directory
 
 
+@pytest.fixture
+def cli(
+    repository: Repository, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> c.Callable[..., None]:
+    """Run the public CLI against isolated local metadata and GitHub fixtures."""
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPOSITORY)
+    monkeypatch.delenv("SLOPO_AUTOMATION_ENABLED", raising=False)
+    monkeypatch.setattr(automation, "GitHub", lambda repo: repository)
+    monkeypatch.chdir(tmp_path)
+
+    def run(command: str, *args: str) -> None:
+        monkeypatch.setattr(sys, "argv", ["slopo_automation.py", command, *args])
+        automation.main()
+
+    return run
+
+
 @pytest.mark.parametrize(
     "enabled,dry_run",
-    [(None, "false"), ("", "false"), ("false", "false"), ("true", "true")],
+    [
+        ("false", "false"),
+        ("TRUE", "false"),
+        ("True", "false"),
+        (" true", "false"),
+        ("true ", "false"),
+        ("yes", "false"),
+        ("1", "false"),
+        (None, "true"),
+        ("", "true"),
+        ("true", "true"),
+        (None, None),
+        ("", None),
+        ("true", None),
+    ],
 )
-@pytest.mark.parametrize("command", ["prepare", "propose"])
-def test_cli_requires_both_opt_ins(
-    tmp_path: Path, enabled: str | None, dry_run: str, command: str
+@pytest.mark.parametrize("command", ["prepare", "propose", "merge", "publish"])
+def test_cli_disabled_or_dry_run_never_mutates(
+    repository: Repository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli: c.Callable[..., None],
+    enabled: str | None,
+    dry_run: str | None,
+    command: str,
 ) -> None:
-    script = Path(__file__).resolve().parents[1] / "scripts/slopo_automation.py"
-    env = dict(
-        os.environ,
-        GITHUB_REPOSITORY=REPOSITORY,
-        PATH="",
-    )
-    if enabled is None:
-        env.pop("SLOPO_AUTOMATION_ENABLED", None)
+    directory = artifact(tmp_path / "metadata")
+    for path, content in files().items():
+        (tmp_path / path).write_text(content)
+    if command == "merge":
+        automation.propose(repository, directory, BASE)
+    elif command == "publish":
+        repository.snapshots[BASE] = files("0.9.1", "0.9.1")
+        repository.set_run("main")
+    repository.writes.clear()
+    before = {
+        path.relative_to(tmp_path): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    }
+    if enabled is not None:
+        monkeypatch.setenv("SLOPO_AUTOMATION_ENABLED", enabled)
+    args = [] if dry_run is None else ["--dry-run", dry_run]
+    if command == "prepare":
+        cli(command, *args, "--target", "0.9.1", "--directory", "prepared")
+    elif command == "propose":
+        cli(command, *args, "--base", BASE)
     else:
-        env["SLOPO_AUTOMATION_ENABLED"] = enabled
-    result = subprocess.run(
-        [sys.executable, str(script), command, "--dry-run", dry_run],
-        cwd=tmp_path,
-        env=env,
-        text=True,
-        capture_output=True,
-        check=False,
-    )
-    assert result.returncode == 0, result.stderr
-    assert list(tmp_path.iterdir()) == []
+        cli("finish", *args, "--run-id", "1")
+    assert repository.writes == []
+    assert {
+        path.relative_to(tmp_path): path.read_bytes()
+        for path in tmp_path.rglob("*")
+        if path.is_file()
+    } == before
+
+
+@pytest.mark.parametrize(
+    "enabled", [None, "", "true", "false", "TRUE", "True", " true", "true ", "yes", "1"]
+)
+def test_github_write_guard(
+    monkeypatch: pytest.MonkeyPatch, enabled: str | None
+) -> None:
+    if enabled is None:
+        monkeypatch.delenv("SLOPO_AUTOMATION_ENABLED", raising=False)
+    else:
+        monkeypatch.setenv("SLOPO_AUTOMATION_ENABLED", enabled)
+    requests = []
+
+    def gh(command, *, input, text, capture_output, check):
+        requests.append((command, json.loads(input)))
+        return subprocess.CompletedProcess(command, 0, stdout='{"number": 1}')
+
+    monkeypatch.setattr(subprocess, "run", gh)
+    github = automation.GitHub(REPOSITORY)
+    body = {"title": "Update Slopo", "head": "automation/slopo", "base": "main"}
+    if enabled in (None, "", "true"):
+        assert github.api("/pulls", "POST", body) == {"number": 1}
+        assert requests == [
+            (
+                [
+                    "gh",
+                    "api",
+                    "--method",
+                    "POST",
+                    f"/repos/{REPOSITORY}/pulls",
+                    "--input",
+                    "-",
+                ],
+                body,
+            )
+        ]
+    else:
+        with pytest.raises(ValueError):
+            github.api("/pulls", "POST", body)
+        assert requests == []
 
 
 @pytest.mark.parametrize(
@@ -294,25 +381,48 @@ def test_discovery_uses_numeric_stable_latest_and_requires_pypi(
     assert automation.discover(github, "0.5.1") == ""
 
 
+@pytest.mark.parametrize("enabled", [None, "", "true"])
 def test_full_unattended_path_and_idempotent_publication(
-    repository: Repository, tmp_path: Path
+    repository: Repository,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cli: c.Callable[..., None],
+    enabled: str | None,
 ) -> None:
-    automation.propose(repository, artifact(tmp_path / "metadata"), BASE)
+    if enabled is not None:
+        monkeypatch.setenv("SLOPO_AUTOMATION_ENABLED", enabled)
+    original = files()
+    for path, content in original.items():
+        (tmp_path / path).write_text(content)
+
+    def resolve(command, *, env, check):
+        assert command[:3] == ["uv", "lock", "--project"]
+        staging = Path(command[3])
+        (staging / "uv.lock").write_text(files("0.9.1", "0.9.1")["uv.lock"])
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(subprocess, "run", resolve)
+    cli("prepare", "--dry-run", "false", "--target", "0.9.1")
+    assert {path: (tmp_path / path).read_text() for path in original} == original
+    assert automation.metadata(
+        {path: (tmp_path / "metadata" / path).read_text() for path in original},
+        aligned=True,
+    ) == ("0.9.1", "0.9.1")
+    cli("propose", "--dry-run", "false", "--base", BASE)
     assert repository.pr["head"]["sha"] == CANDIDATE
     assert repository.run["head_branch"] == "automation/slopo"
-    automation.metadata(repository.snapshots[CANDIDATE], aligned=True)
     before = len(repository.writes)
-    automation.finish(repository, 1)
+    cli("finish", "--run-id", "1")
     assert len(repository.writes) == before
-    automation.finish(repository, 1, write=True)
+    cli("finish", "--dry-run", "false", "--run-id", "1")
     assert repository.refs["main"] == MERGED
     assert repository.run["head_sha"] == MERGED
     assert repository.run["head_branch"] == "main"
-    automation.finish(repository, 2, write=True)
+    cli("finish", "--dry-run", "false", "--run-id", "2")
     assert repository.tags["v0.9.1"]["object"]["sha"] == MERGED
     assert repository.releases["v0.9.1"]["target_commitish"] == MERGED
     before = len(repository.writes)
-    automation.finish(repository, 2, write=True)
+    cli("finish", "--dry-run", "false", "--run-id", "2")
     assert len(repository.writes) == before
 
 

@@ -112,27 +112,6 @@ retain their configured exclusions instead of the no-config defaults; CLI exclus
 append to them. Missing explicit configs and invalid configs fail the check rather
 than falling back to defaults. Without a config, `--embedding` is required.
 
-## Automatic upstream updates
-
-Automation is **off by default**. The daily Slopo update workflow inspects stable
-upstream releases; manual runs default to `dry_run: true`. Nothing is updated or
-published while the repository variable `SLOPO_AUTOMATION_ENABLED` is unset or is
-not exactly `true`.
-
-When ready, allow GitHub Actions to create pull requests and set that variable to
-`true`. Repository protections must permit the bot's normal merge; automation
-never bypasses them. No personal access token or repository auto-merge setting is
-needed. To stop future writes, unset the variable.
-
-Enabled runs resolve and test the newest usable, non-yanked PyPI release newer
-than the current Slopo pin, without backfilling it. A bot PR assigned to
-`saattrupdan` aligns the package version, exact Slopo pin, lock and both examples.
-Explicitly dispatched CI gates a head-SHA-guarded merge, followed by main CI and an
-immutable matching GitHub tag/release. Privileged jobs use trusted main code and
-read candidate metadata only; they never install candidate dependencies. Daily
-runs retry missed CI dispatches and incomplete publication. Policy denials and
-version/tag collisions fail visibly rather than weakening repository protections.
-
 ## License
 
 [AGPL-3.0-only](LICENSE). Copyright (c) 2026 [Syv AI](https://syv.ai).

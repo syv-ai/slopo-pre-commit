@@ -30,7 +30,11 @@ jobs:
     needs: inspect
     outputs:
       artifact_id: ${{ steps.upload.outputs.artifact-id }}
-    if: vars.SLOPO_AUTOMATION_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.dry_run == false) && needs.inspect.outputs.target != ''
+    if: >-
+      (vars.SLOPO_AUTOMATION_ENABLED == '' ||
+       (vars.SLOPO_AUTOMATION_ENABLED == 'true' && fromJSON(vars.SLOPO_AUTOMATION_ENABLED))) &&
+      (github.event_name == 'schedule' || inputs.dry_run == false) &&
+      needs.inspect.outputs.target != ''
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -64,7 +68,8 @@ jobs:
   propose:
     needs: [inspect, prepare]
     if: >-
-      always() && vars.SLOPO_AUTOMATION_ENABLED == 'true' &&
+      always() && (vars.SLOPO_AUTOMATION_ENABLED == '' ||
+       (vars.SLOPO_AUTOMATION_ENABLED == 'true' && fromJSON(vars.SLOPO_AUTOMATION_ENABLED))) &&
       (github.event_name == 'schedule' || inputs.dry_run == false) &&
       needs.inspect.result == 'success'
     runs-on: ubuntu-24.04
