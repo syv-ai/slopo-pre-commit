@@ -19,7 +19,25 @@ source_dir_exclude:
   - "**/tests/**"
 ```
 
-Add the hook to `.pre-commit-config.yaml`:
+### Recommended local model: Jina with llama.cpp
+
+Install [llama.cpp](https://github.com/ggml-org/llama.cpp) and start the
+896-dimensional Jina code embedding model with IQ4_XS quantisation:
+
+```bash
+llama serve -hf jinaai/jina-code-embeddings-0.5b-GGUF:IQ4_XS \
+  --embedding --pooling last --ctx-size 32768 \
+  --alias jina-code-embeddings-0.5b --port 8080
+```
+
+The first run downloads the model from Hugging Face. Keep the server running while
+the hook runs. The embedding flags enable the correct pooling, the alias fixes the
+API model name, and the explicit port matches the endpoint below. Older llama.cpp
+installations can use `llama-server` instead of `llama serve`.
+
+### Hook configuration with OpenAI fallback
+
+Add the hook to `.pre-commit-config.yaml`. This tries local Jina first, then OpenAI:
 
 ```yaml
 repos:
@@ -29,9 +47,9 @@ repos:
       - id: slopo
         args:
           - --embedding
-          - http://localhost:11434/v1
-          - unclemusclez/jina-embeddings-v2-base-code
-          - "768"
+          - http://localhost:8080/v1
+          - jina-code-embeddings-0.5b
+          - "896"
           - --embedding
           - https://api.openai.com/v1
           - text-embedding-3-small
@@ -45,9 +63,8 @@ The URL is the OpenAI-compatible base URL, normally ending in `/v1`, not the
 Omit it for an unauthenticated local service. Remove the second provider if remote
 fallback is not wanted.
 
-For the local example, start Ollama and run
-`ollama pull unclemusclez/jina-embeddings-v2-base-code`. Set `OPENAI_API_KEY` in
-your environment to enable the optional OpenAI fallback. Never commit API keys.
+Set `OPENAI_API_KEY` in your environment to enable the optional OpenAI fallback.
+No API key is needed for the local llama.cpp server. Never commit API keys.
 
 Run `pre-commit install`, then `pre-commit run slopo --all-files`.
 Use `args: [--config, path/to/slopo.conf.yaml, ...]` for another config path.
@@ -82,7 +99,8 @@ transport; other native transports retain their own behaviour.
 
 ## GitHub Actions
 
-This runs the same hook with a local Ollama service and the configuration above:
+This runs the same hook with the recommended local Jina model and the configuration
+above. The Docker server downloads the GGUF model when it starts:
 
 ```yaml
 name: Slopo
@@ -99,17 +117,21 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install pre-commit
-      - run: docker run -d --name ollama -p 11434:11434 ollama/ollama
       - run: |
-          for attempt in $(seq 1 30); do
-            if curl -fsS --max-time 2 http://localhost:11434/api/tags; then
+          docker run -d --name llama-server -p 127.0.0.1:8080:8080 \
+            ghcr.io/ggml-org/llama.cpp:server \
+            -hf jinaai/jina-code-embeddings-0.5b-GGUF:IQ4_XS \
+            --embedding --pooling last --ctx-size 32768 \
+            --alias jina-code-embeddings-0.5b --host 0.0.0.0 --port 8080
+      - run: |
+          for attempt in $(seq 1 120); do
+            if curl -fsS --max-time 2 http://localhost:8080/health; then
               exit 0
             fi
-            sleep 1
+            sleep 2
           done
-          docker logs ollama
+          docker logs llama-server
           exit 1
-      - run: docker exec ollama ollama pull unclemusclez/jina-embeddings-v2-base-code
       - run: pre-commit run slopo --all-files
 ```
 
