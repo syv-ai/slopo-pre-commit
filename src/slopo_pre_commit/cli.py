@@ -246,12 +246,16 @@ def _run_stage(
     stage: str, config: Path, repository: Path, env: dict[str, str]
 ) -> str | None:
     """Run a Slopo stage with isolated credentials and return diagnostics."""
-    executable = Path(sys.executable).with_name(
-        "slopo.exe" if os.name == "nt" else "slopo"
-    )
     try:
         result = subprocess.run(
-            [str(executable), "--config", str(config), stage],
+            [
+                sys.executable,
+                "-m",
+                "slopo_pre_commit.slopo",
+                "--config",
+                str(config),
+                stage,
+            ],
             cwd=repository,
             env=env,
             capture_output=True,

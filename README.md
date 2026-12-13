@@ -62,13 +62,17 @@ to the selected endpoint. For example, try a local endpoint before OpenAI:
 
 The API-key variable name is optional. Only explicitly named environment variables
 are used; endpoints without one receive a transport placeholder key because Slopo's
-embedding client requires a key, but inherited credentials are not used. Redirects
-are not followed. Providers are probed before analysis and are not changed
-mid-analysis. Changing embedding models can change which code is classified as a
+embedding client requires a key, but inherited credentials are not used. For these
+OpenAI-compatible endpoints, both the readiness probe and actual embedding requests
+refuse redirects. Each Slopo stage runs through the hook environment's Python, using
+LiteLLM's supported synchronous HTTP client setting rather than a consumer executable.
+Providers are probed before analysis and are not changed mid-analysis. Changing embedding models can change which code is classified as a
 duplicate.
 
 For advanced configuration, omit the hook arguments and provide embedding settings
-in `slopo.conf.yaml` instead.
+in `slopo.conf.yaml` instead. The redirect-refusing transport applies to LiteLLM's
+synchronous OpenAI-compatible path; other native provider transports retain their
+own behaviour.
 
 ## GitHub Actions
 
@@ -116,4 +120,10 @@ uv run pytest
 uv run ruff check
 uv run ruff format --check
 uv run python -m build
+uv run pre-commit validate-manifest .pre-commit-hooks.yaml
 ```
+
+The suite includes loopback HTTP embedding tests and installs the real hook manifest
+from the checkout's committed `HEAD` in a fresh pre-commit environment. Commit local
+implementation changes before running the installation test. No external embedding
+provider is needed; installing the hook dependencies requires package-index access.

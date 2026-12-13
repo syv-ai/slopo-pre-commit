@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
+import yaml
 
 from slopo_pre_commit.cli import main, run_check
 
@@ -83,11 +84,9 @@ def test_supplied_config_credentials_and_cache_isolation(
         return subprocess.CompletedProcess(command, 0, "No similar pairs found.\n", "")
 
     monkeypatch.setattr(subprocess, "run", run)
-    monkeypatch.setattr(sys, "executable", "/hook-env/bin/python")
     monkeypatch.setenv("OPENAI_API_KEY", "consumer-key")
     assert run_check(tmp_path, config) == 0
     assert len(captured) == 3
-    assert all(call[0][0] == "/hook-env/bin/slopo" for call in captured)
     assert all(call[1]["env"]["OPENAI_API_KEY"] == "consumer-key" for call in captured)
 
 
@@ -187,3 +186,58 @@ def _successful_stages(output: str):
         return subprocess.CompletedProcess(command, 0, output, "")
 
     return run
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"embedding_model": "openai/changed-model"},
+        {"embedding_dimensions": 3},
+        {"embedding_params": {"api_base": "http://127.0.0.1:9001/v1"}},
+    ],
+)
+def test_config_only_embedding_changes_isolate_cache(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: dict[str, object],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Changed embedding settings never reuse an incompatible database or report."""
+    config = _config(tmp_path)
+    settings = yaml.safe_load(config.read_text())
+    settings.update(
+        embedding_model="openai/local-code",
+        embedding_dimensions=2,
+        embedding_params={"api_base": "http://127.0.0.1:9000/v1"},
+    )
+    config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    generated: list[Path] = []
+
+    def run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        isolated = Path(command[command.index("--config") + 1])
+        generated.append(isolated)
+        effective = yaml.safe_load(isolated.read_text())
+        database = Path(effective["db_file"])
+        report = Path(effective["report_dir"])
+        database.write_text("cached embedding", encoding="utf-8")
+        report.mkdir(exist_ok=True)
+        (report / "result.html").write_text("cached report", encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0, "No similar pairs found.\n", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert run_check(tmp_path, config) == 0
+    original = generated[-1]
+    assert str(original.parent / "report") in capsys.readouterr().out
+    assert run_check(tmp_path, config) == 0
+    assert generated[-1] == original
+    settings.update(change)
+    config.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    assert run_check(tmp_path, config) == 0
+    changed = generated[-1]
+    assert changed != original
+    assert str(changed.parent / "report") in capsys.readouterr().out
+    effective = yaml.safe_load(changed.read_text())
+    assert all(effective[key] == value for key, value in change.items())
+    for path in (original, changed):
+        assert (path.parent / "slopo.db").read_text() == "cached embedding"
+        assert (path.parent / "report" / "result.html").is_file()
