@@ -1,0 +1,55 @@
+name: Slopo release
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+jobs:
+  verify:
+    if: >-
+      vars.SLOPO_AUTOMATION_ENABLED == 'true' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.repository.full_name == github.repository &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      ((github.event.workflow_run.head_branch == 'automation/slopo' &&
+        github.event.workflow_run.event == 'workflow_dispatch') ||
+       (github.event.workflow_run.head_branch == 'main' &&
+        (github.event.workflow_run.event == 'push' ||
+         github.event.workflow_run.event == 'workflow_dispatch')))
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Validate immutable CI evidence and metadata as data
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLOPO_AUTOMATION_ENABLED: ${{ vars.SLOPO_AUTOMATION_ENABLED }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/slopo_automation.py finish --run-id "$RUN_ID"
+  publish:
+    needs: verify
+    if: vars.SLOPO_AUTOMATION_ENABLED == 'true'
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: slopo-writer
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Revalidate then merge or publish the exact tested SHA
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLOPO_AUTOMATION_ENABLED: ${{ vars.SLOPO_AUTOMATION_ENABLED }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: python3 scripts/slopo_automation.py finish --dry-run false --run-id "$RUN_ID"

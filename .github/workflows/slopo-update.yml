@@ -1,0 +1,92 @@
+name: Slopo update
+on:
+  schedule:
+    - cron: '23 7 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Inspect only, without preparing or writing an update
+        type: boolean
+        default: true
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-24.04
+    outputs:
+      base: ${{ steps.inspect.outputs.base }}
+      target: ${{ steps.inspect.outputs.target }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - id: inspect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLOPO_AUTOMATION_ENABLED: ${{ vars.SLOPO_AUTOMATION_ENABLED }}
+        run: python3 scripts/slopo_automation.py inspect
+  prepare:
+    needs: inspect
+    if: vars.SLOPO_AUTOMATION_ENABLED == 'true' && (github.event_name == 'schedule' || inputs.dry_run == false) && needs.inspect.outputs.target != ''
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.inspect.outputs.base }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@e58605a9b6da7c637471fab8847a5e5a6b8df081
+        with:
+          python-version: '3.12'
+      - name: Resolve metadata in isolation
+        env:
+          TARGET: ${{ needs.inspect.outputs.target }}
+          SLOPO_AUTOMATION_ENABLED: ${{ vars.SLOPO_AUTOMATION_ENABLED }}
+        run: python3 scripts/slopo_automation.py prepare --dry-run false --target "$TARGET"
+      - name: Test candidate without write credentials
+        run: |
+          cp metadata/pyproject.toml metadata/README.md metadata/uv.lock .
+          git config user.name 'Slopo preparation'
+          git config user.email 'slopo-preparation@localhost'
+          git add pyproject.toml README.md uv.lock
+          git commit -m 'chore: validate candidate metadata locally'
+          uv sync --locked --all-groups
+          uv run --locked pytest
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: slopo-metadata
+          path: metadata/
+          if-no-files-found: error
+          retention-days: 1
+  propose:
+    needs: [inspect, prepare]
+    if: >-
+      always() && vars.SLOPO_AUTOMATION_ENABLED == 'true' &&
+      (github.event_name == 'schedule' || inputs.dry_run == false) &&
+      needs.inspect.result == 'success' &&
+      (needs.prepare.result == 'success' || needs.prepare.result == 'skipped')
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: slopo-writer
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: needs.prepare.result == 'success'
+        with:
+          name: slopo-metadata
+          path: metadata
+      - name: Reconcile CI and propose validated metadata only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLOPO_AUTOMATION_ENABLED: ${{ vars.SLOPO_AUTOMATION_ENABLED }}
+          BASE: ${{ needs.inspect.outputs.base }}
+        run: python3 scripts/slopo_automation.py propose --dry-run false --base "$BASE"
