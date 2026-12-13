@@ -1,0 +1,30 @@
+name: CI
+on: [push, pull_request]
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --all-groups
+      - run: uv run pytest
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run python -m build
+      - run: uv run pre-commit validate-manifest .pre-commit-hooks.yaml
+      - name: Smoke-test isolated pre-commit installation
+        run: |
+          cat > .pre-commit-config.yaml <<'EOF'
+          repos:
+            - repo: local
+              hooks:
+                - id: slopo-smoke
+                  name: package installation smoke test
+                  entry: slopo-pre-commit --help
+                  language: python
+                  additional_dependencies:
+                    - .
+                  pass_filenames: false
+                  always_run: true
+          EOF
+          uv run pre-commit run --all-files
