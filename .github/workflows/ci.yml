@@ -7,22 +7,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv sync --all-groups
-      - run: uv run pytest
+      - name: Test full pipeline and isolated remote-style hook installation
+        run: uv run pytest
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run python -m build
       - run: uv run pre-commit validate-manifest .pre-commit-hooks.yaml
-      - name: Smoke-test isolated pre-commit installation
-        run: |
-          cat > .pre-commit-config.yaml <<'EOF'
-          repos:
-            - repo: local
-              hooks:
-                - id: slopo-smoke
-                  name: package installation smoke test
-                  entry: slopo-pre-commit --help
-                  language: python
-                  pass_filenames: false
-                  always_run: true
-          EOF
-          uv run pre-commit run --all-files

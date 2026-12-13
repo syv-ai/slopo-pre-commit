@@ -1994,6 +1994,7 @@ name = "slopo-pre-commit"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
+    { name = "httpx" },
     { name = "pyyaml" },
     { name = "slopo" },
 ]
@@ -2008,6 +2009,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "pyyaml", specifier = ">=6,<7" },
     { name = "slopo", specifier = "==0.5.1" },
 ]

@@ -10,7 +10,11 @@ readme = "README.md"
 requires-python = ">=3.12"
 license = { file = "LICENSE" }
 authors = [{ name = "Syv AI" }]
-dependencies = ["slopo==0.5.1", "pyyaml>=6,<7"]
+dependencies = [
+    "slopo==0.5.1",
+    "pyyaml>=6,<7",
+    "httpx>=0.28,<1",
+]
 
 [project.scripts]
 slopo-pre-commit = "slopo_pre_commit.cli:main"
