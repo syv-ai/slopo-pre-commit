@@ -1,52 +1,31 @@
 # Slopo pre-commit
 
-A reusable pre-commit hook that runs Slopo 0.5.1 over the configured source tree.
-It indexes, embeds, and analyses the full tree; unignored duplicate code fails the
-commit. Slopo and its dependencies are installed in pre-commit's isolated Python
-environment, independently of the consumer project's dependencies.
+A reusable [pre-commit](https://pre-commit.com/) hook for
+[Slopo](https://github.com/rafal-qa/slopo) semantic duplicate-code detection. It
+indexes, embeds, and analyses the configured source tree. Unignored duplicates,
+failed stages, and unavailable embedding providers fail the check.
 
 ## Setup
 
-Install pre-commit and commit a `slopo.conf.yaml` configuration. For example:
+Requires Python 3.12 or later and an embedding service. Slopo 0.5.1 and its
+dependencies are installed in the isolated hook environment; the consuming project
+does not need Slopo or uv installed.
+
+Commit a `slopo.conf.yaml` describing the source tree:
 
 ```yaml
 source_dir: src
 source_dir_exclude:
   - "**/tests/**"
-embedding_model: ollama/unclemusclez/jina-embeddings-v2-base-code
-embedding_dimensions: 768
 ```
 
-Install and pin the hook revision. For example, the following repeatable hook
-arguments configure an explicitly ordered local endpoint followed by OpenAI:
+Add the hook to `.pre-commit-config.yaml`:
 
 ```yaml
 repos:
   - repo: https://github.com/syv-ai/slopo-pre-commit
     rev: v0.1.0
     hooks:
-      - id: slopo
-```
-
-Then run `pre-commit install`. Slopo's default configuration path is
-`slopo.conf.yaml`; change it by setting the hook `args` to `--config path/to/file`.
-The hook manages a worktree-local cache beneath `.slopo/` (or a sibling if `.slopo`
-is a symlink) and prints the report location after analysis.
-
-## Embeddings and privacy
-
-The example uses a local Ollama model. Install Ollama, then run
-`ollama pull unclemusclez/jina-embeddings-v2-base-code` before committing. Local
-models avoid sending code to a third party. For remote providers, set credentials
-using Slopo's supported `SLOPO_EMBEDDING_API_KEY` environment variable or the
-provider's environment variables; do not commit secrets. Remote embedding providers
-receive source-code content, so assess their data-handling and privacy terms before
-using them. Configure providers in order with repeated hook arguments. The first provider that
-answers a bounded embeddings readiness request is used for the entire analysis; the
-request uses harmless fixed text. Provider order explicitly consents to sending source
-to the selected endpoint. For example, try a local endpoint before OpenAI:
-
-```yaml
       - id: slopo
         args:
           - --embedding
@@ -60,24 +39,50 @@ to the selected endpoint. For example, try a local endpoint before OpenAI:
           - OPENAI_API_KEY
 ```
 
-The API-key variable name is optional. Only explicitly named environment variables
-are used; endpoints without one receive a transport placeholder key because Slopo's
-embedding client requires a key, but inherited credentials are not used. For these
-OpenAI-compatible endpoints, both the readiness probe and actual embedding requests
-refuse redirects. Each Slopo stage runs through the hook environment's Python, using
-LiteLLM's supported synchronous HTTP client setting rather than a consumer executable.
-Providers are probed before analysis and are not changed mid-analysis. Changing embedding models can change which code is classified as a
-duplicate.
+Each repeatable `--embedding` takes `BASE_URL MODEL DIMENSIONS [API_KEY_ENV]`.
+The URL is the OpenAI-compatible base URL, normally ending in `/v1`, not the
+`/embeddings` URL. The last argument names an environment variable, not a key.
+Omit it for an unauthenticated local service. Remove the second provider if remote
+fallback is not wanted.
 
-For advanced configuration, omit the hook arguments and provide embedding settings
-in `slopo.conf.yaml` instead. The redirect-refusing transport applies to LiteLLM's
-synchronous OpenAI-compatible path; other native provider transports retain their
-own behaviour.
+For the local example, start Ollama and run
+`ollama pull unclemusclez/jina-embeddings-v2-base-code`. Set `OPENAI_API_KEY` in
+your environment to enable the optional OpenAI fallback. Never commit API keys.
+
+Run `pre-commit install`, then `pre-commit run slopo --all-files`.
+Use `args: [--config, path/to/slopo.conf.yaml, ...]` for another config path.
+Add `.slopo/` and `.slopo-check-*/` to your `.gitignore`. The hook prints the report
+location and isolates caches by checkout and embedding configuration. Configure
+Slopo thresholds, exclusions, and reviewed duplicate exceptions in its config.
+
+## Provider selection and privacy
+
+Providers are tried in order using a five-second embeddings request containing
+harmless fixed text. Missing named keys, failed requests, and invalid or
+wrong-dimension vectors cause the next provider to be tried. The first working
+provider is used for the entire analysis; the hook does not switch mid-analysis.
+If none work, the check fails. For models other than `text-embedding-3*`, dimensions
+are validated against the returned vector rather than sent as an API parameter.
+
+Remote providers receive source code. Listing a remote fallback explicitly permits
+that transfer when earlier providers are unavailable; assess its privacy terms
+first. Changing embedding models can change duplicate decisions. Local-only
+configurations should list only local endpoints.
+
+Only the named key is used for an explicit provider. Providers without a key name
+use a non-secret placeholder required by Slopo's OpenAI client; unrelated ambient
+credentials are not used. Selected keys are passed through the child environment,
+not written to generated configuration. Both probes and actual OpenAI-compatible
+embedding requests refuse redirects.
+
+For advanced native-provider configuration, omit `--embedding` and specify Slopo
+embedding settings in `slopo.conf.yaml`. Native provider credentials follow Slopo
+conventions. Redirect refusal applies to LiteLLM's synchronous OpenAI-compatible
+transport; other native transports retain their own behaviour.
 
 ## GitHub Actions
 
-This example runs Ollama in CI, waits for service readiness, and then runs the pinned
-hook:
+This runs the same hook with a local Ollama service and the configuration above:
 
 ```yaml
 name: Slopo
@@ -85,32 +90,31 @@ on: [push, pull_request]
 jobs:
   slopo:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: astral-sh/setup-uv@v5
-      - run: uv tool install pre-commit
-      - run: curl -fsSL https://ollama.com/install.sh | sh
-      - run: ollama serve &
-      - run: ollama pull unclemusclez/jina-embeddings-v2-base-code
+      - run: python -m pip install pre-commit
+      - run: docker run -d --name ollama -p 11434:11434 ollama/ollama
       - run: |
-          ready=false
           for attempt in $(seq 1 30); do
-            if curl -fsS http://localhost:11434/api/tags >/dev/null; then
-              ready=true
-              break
+            if curl -fsS --max-time 2 http://localhost:11434/api/tags; then
+              exit 0
             fi
             sleep 1
           done
-          test "$ready" = true
-      - run: pre-commit run --all-files
+          docker logs ollama
+          exit 1
+      - run: docker exec ollama ollama pull unclemusclez/jina-embeddings-v2-base-code
+      - run: pre-commit run slopo --all-files
 ```
 
-The Ollama service uses the example model endpoint expected by Slopo's Ollama
-provider. For other local embedding services or remote providers, configure Slopo
-accordingly and provide credentials through GitHub Actions secrets/environment.
+For remote providers, supply the named key through GitHub Actions secrets and the
+hook step's environment. No remote key is required for this local-only CI example.
 
 ## Development
 
@@ -123,7 +127,11 @@ uv run python -m build
 uv run pre-commit validate-manifest .pre-commit-hooks.yaml
 ```
 
-The suite includes loopback HTTP embedding tests and installs the real hook manifest
-from the checkout's committed `HEAD` in a fresh pre-commit environment. Commit local
-implementation changes before running the installation test. No external embedding
-provider is needed; installing the hook dependencies requires package-index access.
+The suite exercises the real Slopo pipeline against loopback embedding servers and
+installs the committed hook into a fresh pre-commit environment. Commit code changes
+before running the installation test. No external embedding provider is needed;
+installing dependencies requires package-index access.
+
+## License
+
+MIT. Maintained by [Syv AI](https://github.com/syv-ai).
