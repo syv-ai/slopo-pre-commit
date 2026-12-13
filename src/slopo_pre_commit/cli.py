@@ -20,6 +20,10 @@ _SUMMARY = re.compile(
     r"([0-9]+(?:\.[0-9]+)?%) \(([0-9]+)\/([0-9]+) units flagged as similar\)$",
     re.MULTILINE,
 )
+_CLUSTER_SUMMARY = re.compile(
+    r"^([0-9]+) clusters with ([0-9]+) units including ([0-9]+) exact copies\.$",
+    re.MULTILINE,
+)
 _DEFAULT_EXCLUDES = [
     f"**/{directory}/**"
     for directory in (
@@ -389,14 +393,39 @@ def _run_stage(
 def _check_analysis(output: str) -> int:
     """Fail closed unless Slopo proves a valid duplicate-free analysis."""
     matches = _SUMMARY.findall(output)
+    cluster_matches = _CLUSTER_SUMMARY.findall(output)
+    clean_outcomes = sum(
+        line.strip() in _CLEAN_OUTCOMES for line in output.splitlines()
+    )
+    if any(
+        ("clusters with" in line and not _CLUSTER_SUMMARY.fullmatch(line))
+        or (
+            "Similarity ratio (including exact copies)" in line
+            and not _SUMMARY.fullmatch(line)
+        )
+        for line in output.splitlines()
+    ):
+        print("Slopo analyze failed: missing or malformed summary", file=sys.stderr)
+        return 1
+    if len(matches) + len(cluster_matches) + clean_outcomes > 1:
+        print("Slopo analyze failed: ambiguous summary", file=sys.stderr)
+        return 1
+    if cluster_matches:
+        clusters, units, copies = map(int, cluster_matches[0])
+        if clusters == 0 or units < clusters * 2 or copies > units:
+            print("Slopo analyze failed: invalid duplicate count", file=sys.stderr)
+            return 1
+        print("Slopo failed: unignored duplicate code detected", file=sys.stderr)
+        print(
+            f"Duplicate units: {units} in {clusters} clusters ({copies} exact copies)"
+        )
+        print("Review the Slopo ignore_file for reviewed exceptions.")
+        return 1
     if not matches:
-        if any(line.strip() in _CLEAN_OUTCOMES for line in output.splitlines()):
+        if clean_outcomes:
             print("Slopo passed: no unignored similar code units detected.")
             return 0
         print("Slopo analyze failed: missing or malformed summary", file=sys.stderr)
-        return 1
-    if len(matches) != 1:
-        print("Slopo analyze failed: ambiguous summary", file=sys.stderr)
         return 1
     ratio, duplicate_count, total_count = matches[0]
     duplicates, total = int(duplicate_count), int(total_count)

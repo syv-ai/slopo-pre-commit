@@ -28,7 +28,7 @@ class Endpoint:
 
 
 @contextlib.contextmanager
-def endpoint() -> c.Iterator[Endpoint]:
+def endpoint() -> c.Generator[Endpoint]:
     """Serve the standard OpenAI embedding response on a loopback socket."""
     state = Endpoint()
 
@@ -171,7 +171,7 @@ def test_cli_real_embedding_auth_and_unavailable_fallback(
             else:
                 assert "dimensions" not in body
         assert any(
-            "calculate_total" in json.dumps(body["input"])
+            "total += value * 2" in json.dumps(body["input"])
             for _, body in selected.requests[1:]
         )
         assert list((tmp_path / ".slopo").glob("*/slopo.db"))
@@ -266,7 +266,7 @@ def test_installed_remote_style_pre_commit_runs_full_pipeline(tmp_path: Path) ->
         assert len(selected.requests) >= 2
         assert all(auth == "Bearer loopback-secret" for auth, _ in selected.requests)
         assert any(
-            "calculate_total" in json.dumps(body["input"])
+            "total += value * 2" in json.dumps(body["input"])
             for _, body in selected.requests[1:]
         )
         assert list((tmp_path / ".slopo").glob("*/slopo.db"))
@@ -307,10 +307,13 @@ def test_source_switch_and_appended_exclusion_refresh_analysis(tmp_path: Path) -
     other = tmp_path / "other"
     other.mkdir()
     code = (tmp_path / "source" / "example.py").read_text()
-    (other / "example.py").write_text(code.replace("calculate_total", "other_total"))
+    other_code = code.replace("calculate_total", "other_total").replace(
+        "total += value * 2", "total += value * 3"
+    )
+    (other / "example.py").write_text(other_code)
     tests = other / "tests"
     tests.mkdir()
-    (tests / "duplicate.py").write_text(code)
+    (tests / "duplicate.py").write_text(other_code)
     with endpoint() as selected:
         args = ["--embedding", selected.url, "local-code", "2"]
         first = run_cli(tmp_path, [*args, "--source-dir", "source"])
@@ -323,7 +326,8 @@ def test_source_switch_and_appended_exclusion_refresh_analysis(tmp_path: Path) -
         )
         assert third.returncode == 0, third.stdout + third.stderr
         assert any(
-            "other_total" in json.dumps(body["input"]) for _, body in selected.requests
+            "total += value * 3" in json.dumps(body["input"])
+            for _, body in selected.requests
         )
         assert not (tmp_path / "slopo.conf.yaml").exists()
 
