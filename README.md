@@ -17,7 +17,8 @@ embedding_model: ollama/unclemusclez/jina-embeddings-v2-base-code
 embedding_dimensions: 768
 ```
 
-Install and pin the hook revision:
+Install and pin the hook revision. For example, the following repeatable hook
+arguments configure an explicitly ordered local endpoint followed by OpenAI:
 
 ```yaml
 repos:
@@ -60,8 +61,14 @@ to the selected endpoint. For example, try a local endpoint before OpenAI:
 ```
 
 The API-key variable name is optional. Only explicitly named environment variables
-are used; endpoints without one are called without authentication. Providers are
-probed before analysis and are not changed mid-analysis.
+are used; endpoints without one receive a transport placeholder key because Slopo's
+embedding client requires a key, but inherited credentials are not used. Redirects
+are not followed. Providers are probed before analysis and are not changed
+mid-analysis. Changing embedding models can change which code is classified as a
+duplicate.
+
+For advanced configuration, omit the hook arguments and provide embedding settings
+in `slopo.conf.yaml` instead.
 
 ## GitHub Actions
 
@@ -85,10 +92,15 @@ jobs:
       - run: ollama serve &
       - run: ollama pull unclemusclez/jina-embeddings-v2-base-code
       - run: |
+          ready=false
           for attempt in $(seq 1 30); do
-            curl -fsS http://localhost:11434/api/tags >/dev/null && break
+            if curl -fsS http://localhost:11434/api/tags >/dev/null; then
+              ready=true
+              break
+            fi
             sleep 1
           done
+          test "$ready" = true
       - run: pre-commit run --all-files
 ```
 

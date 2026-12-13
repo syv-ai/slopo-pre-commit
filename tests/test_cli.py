@@ -1,12 +1,15 @@
 """Observable contracts for the public Slopo runner."""
 
+import json
 import subprocess
 import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
-from slopo_pre_commit.cli import run_check
+from slopo_pre_commit.cli import _cache_directory, main, run_check
 
 
 @pytest.mark.parametrize(
@@ -86,6 +89,95 @@ def test_supplied_config_credentials_and_cache_isolation(
     assert len(captured) == 3
     assert all(call[0][0] == "/hook-env/bin/slopo" for call in captured)
     assert all(call[1]["env"]["OPENAI_API_KEY"] == "consumer-key" for call in captured)
+
+
+def test_provider_order_key_isolation_and_cache_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    requests: list[dict[str, object]] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:
+            requests.append(
+                {
+                    "auth": self.headers.get("Authorization"),
+                    "body": json.loads(
+                        self.rfile.read(int(self.headers["Content-Length"]))
+                    ),
+                }
+            )
+            body = json.dumps({"data": [{"embedding": [0.0, 0.0]}]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        endpoint = f"http://127.0.0.1:{server.server_port}/v1"
+        config = _config(tmp_path)
+        captured: list[dict[str, str]] = []
+
+        def run(
+            command: list[str], **kwargs: object
+        ) -> subprocess.CompletedProcess[str]:
+            captured.append(kwargs["env"])
+            return subprocess.CompletedProcess(
+                command, 0, "No similar pairs found.\n", ""
+            )
+
+        monkeypatch.setattr(subprocess, "run", run)
+        monkeypatch.setenv("NAMED_KEY", "named-secret")
+        monkeypatch.setenv("OPENAI_API_KEY", "ambient-secret")
+        monkeypatch.setenv("SLOPO_EMBEDDING_API_KEY", "prior-secret")
+        original = dict(__import__("os").environ)
+        providers = [(endpoint, "first", 2, "NAMED_KEY"), (endpoint, "later", 2, None)]
+        assert run_check(tmp_path, config, providers) == 0
+        assert len(requests) == 1
+        assert requests[0]["auth"] == "Bearer named-secret"
+        assert all(env["SLOPO_EMBEDDING_API_KEY"] == "named-secret" for env in captured)
+        assert "ambient-secret" not in captured[0].values()
+        assert dict(__import__("os").environ) == original
+        assert _cache_directory(tmp_path, providers[0]) == _cache_directory(
+            tmp_path, (endpoint, "first", 2, "OTHER_KEY")
+        )
+        assert _cache_directory(tmp_path, providers[0]) != _cache_directory(
+            tmp_path, (endpoint, "other", 2, "NAMED_KEY")
+        )
+        assert _cache_directory(tmp_path, providers[0]) != _cache_directory(
+            tmp_path, (endpoint, "first", 3, "NAMED_KEY")
+        )
+    finally:
+        server.shutdown()
+        thread.join()
+        server.server_close()
+
+
+def test_unavailable_providers_fail_before_analysis(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = _config(tmp_path)
+    monkeypatch.setattr(
+        subprocess, "run", _successful_stages("No similar pairs found.")
+    )
+    assert (
+        run_check(tmp_path, config, [("http://127.0.0.1:1/v1", "model", 2, None)]) == 1
+    )
+
+
+def test_invalid_cli_provider_is_clean_error(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["slopo-pre-commit", "--embedding", "bad"])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert "Traceback" not in capsys.readouterr().err
 
 
 def _config(root: Path) -> Path:
