@@ -54,6 +54,7 @@ _DEFAULT_EXCLUDES = [
     )
 ]
 _CLEAN_OUTCOMES = {
+    "No similar code found.",
     "No similar pairs found.",
     "No similar code units found for configured similarity and rerank thresholds.",
     "All similar code clusters are in the ignore list.",

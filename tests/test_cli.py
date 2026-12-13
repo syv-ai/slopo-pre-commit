@@ -30,7 +30,7 @@ def test_failed_stage_fails_and_reports_location(
         invoked = command[-1]
         calls.append(invoked)
         return subprocess.CompletedProcess(
-            command, status if invoked == stage else 0, "", ""
+            command, status if invoked == stage else 0, "No similar code found.\n", ""
         )
 
     monkeypatch.setattr(subprocess, "run", run)
@@ -42,8 +42,34 @@ def test_failed_stage_fails_and_reports_location(
 @pytest.mark.parametrize(
     "output",
     [
+        "No similar pairs found.",
+        "No similar code units found for configured similarity and rerank thresholds.",
+        "All similar code clusters are in the ignore list.",
+        "Calculating similarity...\nNo similar code found.\n",
+    ],
+)
+def test_clean_analysis_passes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, output: str
+) -> None:
+    """Accept proven clean analyses across supported Slopo output versions."""
+    config = _config(tmp_path)
+    monkeypatch.setattr(subprocess, "run", _successful_stages(output))
+    assert run_check(tmp_path, config) == 0
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
         "Similarity ratio (including exact copies): 10.00% (1/10 units flagged as similar)",
         "Analysis finished without a summary.",
+        "1 clusters with 2 units including 2 exact copies.",
+        "No similar code found",
+        "Warning: No similar code found.",
+        (
+            "No similar code found.\n"
+            "Similarity ratio (including exact copies): 10.00% "
+            "(1/10 units flagged as similar)"
+        ),
         (
             "Similarity ratio (including exact copies): 0.00% "
             "(0/10 units flagged as similar)\n"
