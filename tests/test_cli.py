@@ -43,6 +43,7 @@ def test_failed_stage_fails_and_reports_location(
     "output",
     [
         "No similar pairs found.",
+        "Similarity ratio (including exact copies): 0.00% (0/10 units flagged as similar)",
         "No similar code units found for configured similarity and rerank thresholds.",
         "All similar code clusters are in the ignore list.",
         "Calculating similarity...\nNo similar code found.\n",
@@ -62,7 +63,21 @@ def test_clean_analysis_passes(
     [
         "Similarity ratio (including exact copies): 10.00% (1/10 units flagged as similar)",
         "Analysis finished without a summary.",
-        "1 clusters with 2 units including 2 exact copies.",
+        "0 clusters with 0 units including 0 exact copies.",
+        "1 clusters with 1 units including 0 exact copies.",
+        "1 clusters with 2 units including 3 exact copies.",
+        "1 clusters with 2 units including two exact copies.",
+        "No similar code found.\n0 clusters with 0 units including 0 exact copies.",
+        "No similar code found.\n1 clusters with 2 units including two exact copies.",
+        (
+            "1 clusters with 2 units including 2 exact copies.\n"
+            "1 clusters with 2 units including 2 exact copies."
+        ),
+        (
+            "1 clusters with 2 units including 2 exact copies.\n"
+            "Similarity ratio (including exact copies): 0.00% "
+            "(0/10 units flagged as similar)"
+        ),
         "No similar code found",
         "Warning: No similar code found.",
         (
@@ -84,6 +99,32 @@ def test_unproven_analysis_fails(
     config = _config(tmp_path)
     monkeypatch.setattr(subprocess, "run", _successful_stages(output))
     assert run_check(tmp_path, config) == 1
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "1 clusters with 2 units including 2 exact copies.",
+        "2 clusters with 5 units including 0 exact copies.",
+        (
+            "Similarity ratio (excluding exact copies): 0.00% "
+            "(0/0 units flagged as similar)\n"
+            "Similarity ratio (including exact copies): 100.00% "
+            "(2/2 units flagged as similar)"
+        ),
+    ],
+)
+def test_duplicate_analysis_reports_unignored_duplicates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    output: str,
+) -> None:
+    """Report actionable duplicate failures for both supported summary formats."""
+    config = _config(tmp_path)
+    monkeypatch.setattr(subprocess, "run", _successful_stages(output))
+    assert run_check(tmp_path, config) == 1
+    assert "unignored duplicate" in capsys.readouterr().err
 
 
 def test_supplied_config_credentials_and_cache_isolation(
