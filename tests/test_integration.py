@@ -4,6 +4,7 @@ import collections.abc as c
 import contextlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -94,16 +95,12 @@ def project(root: Path) -> None:
         "    return total\n",
         encoding="utf-8",
     )
-    (root / "slopo.conf.yaml").write_text(
-        "source_dir: source\nembedding_model: openai/unused\nembedding_dimensions: 2\n",
-        encoding="utf-8",
-    )
 
 
 def cli_environment(root: Path) -> dict[str, str]:
     """Keep consumer executables and ambient keys out of the hook runtime."""
     trap = root / "consumer-bin"
-    trap.mkdir()
+    trap.mkdir(exist_ok=True)
     for name in ("slopo", "slopo-pre-commit"):
         executable = trap / name
         executable.write_text("#!/bin/sh\nexit 99\n", encoding="utf-8")
@@ -178,6 +175,7 @@ def test_cli_real_embedding_auth_and_unavailable_fallback(
             for _, body in selected.requests[1:]
         )
         assert list((tmp_path / ".slopo").glob("*/slopo.db"))
+        assert not (tmp_path / "slopo.conf.yaml").exists()
 
 
 def test_cli_embedding_redirect_after_healthy_probe_fails_closed(
@@ -253,7 +251,7 @@ def test_installed_remote_style_pre_commit_runs_full_pipeline(tmp_path: Path) ->
         tools.mkdir()
         (tools / "git").symlink_to(git)
         env["PATH"] += os.pathsep + str(tools) + os.pathsep + os.defpath
-        env["PRE_COMMIT_HOME"] = str(tmp_path / "hook-cache")
+        env["PRE_COMMIT_HOME"] = str(tmp_path / ".cache" / "pre-commit")
         result = subprocess.run(
             [sys.executable, "-m", "pre_commit", "run", "--all-files", "--verbose"],
             cwd=tmp_path,
@@ -272,3 +270,104 @@ def test_installed_remote_style_pre_commit_runs_full_pipeline(tmp_path: Path) ->
             for _, body in selected.requests[1:]
         )
         assert list((tmp_path / ".slopo").glob("*/slopo.db"))
+        assert not (tmp_path / "slopo.conf.yaml").exists()
+
+
+def test_default_scan_excludes_vendor_and_hidden_generated_code(tmp_path: Path) -> None:
+    project(tmp_path)
+    code = (tmp_path / "source" / "example.py").read_text()
+    for directory in (
+        ".git",
+        ".venv",
+        "venv",
+        "node_modules",
+        "vendor",
+        ".slopo",
+        ".slopo-check-old",
+        "build",
+        "dist",
+        "__pycache__",
+        ".cache",
+        "source/vendor",
+        "source/.venv",
+    ):
+        generated = tmp_path / directory
+        generated.mkdir(parents=True, exist_ok=True)
+        (generated / "duplicate.py").write_text(code, encoding="utf-8")
+    with endpoint() as selected:
+        result = run_cli(tmp_path, ["--embedding", selected.url, "local-code", "2"])
+        assert result.returncode == 0, result.stdout + result.stderr
+        inputs = [body["input"] for _, body in selected.requests[1:]]
+        assert len(inputs) == 1
+        assert not (tmp_path / "slopo.conf.yaml").exists()
+
+
+def test_source_switch_and_appended_exclusion_refresh_analysis(tmp_path: Path) -> None:
+    project(tmp_path)
+    other = tmp_path / "other"
+    other.mkdir()
+    code = (tmp_path / "source" / "example.py").read_text()
+    (other / "example.py").write_text(code.replace("calculate_total", "other_total"))
+    tests = other / "tests"
+    tests.mkdir()
+    (tests / "duplicate.py").write_text(code)
+    with endpoint() as selected:
+        args = ["--embedding", selected.url, "local-code", "2"]
+        first = run_cli(tmp_path, [*args, "--source-dir", "source"])
+        assert first.returncode == 0, first.stdout + first.stderr
+        second = run_cli(tmp_path, [*args, "--source-dir", "other"])
+        assert second.returncode == 1, second.stdout + second.stderr
+        assert "unignored duplicate" in second.stderr
+        third = run_cli(
+            tmp_path, [*args, "--source-dir", "other", "--exclude", "**/tests/**"]
+        )
+        assert third.returncode == 0, third.stdout + third.stderr
+        assert any(
+            "other_total" in json.dumps(body["input"]) for _, body in selected.requests
+        )
+        assert not (tmp_path / "slopo.conf.yaml").exists()
+
+
+def test_existing_default_config_still_selects_source(tmp_path: Path) -> None:
+    project(tmp_path)
+    code = (tmp_path / "source" / "example.py").read_text()
+    (tmp_path / "outside.py").write_text(code)
+    (tmp_path / "slopo.conf.yaml").write_text("source_dir: source\n")
+    with endpoint() as selected:
+        result = run_cli(tmp_path, ["--embedding", selected.url, "local-code", "2"])
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert len(selected.requests) >= 2
+
+
+def test_args_only_reviewed_exceptions_are_resolved_from_repository(
+    tmp_path: Path,
+) -> None:
+    project(tmp_path)
+    code = (tmp_path / "source" / "example.py").read_text()
+    (tmp_path / "source" / "duplicate.py").write_text(code)
+    reviews = tmp_path / "reviews"
+    reviews.mkdir()
+    with endpoint() as selected:
+        args = [
+            "--embedding",
+            selected.url,
+            "local-code",
+            "2",
+            "--source-dir",
+            "source",
+            "--ignore-file",
+            "reviews/accepted.txt",
+        ]
+        first = run_cli(tmp_path, args)
+        assert first.returncode == 1, first.stdout + first.stderr
+        hashes = [
+            match
+            for report in (tmp_path / ".slopo").glob("*/report/*.md")
+            for match in re.findall(r"Hash: `([a-f0-9]+)`", report.read_text())
+        ]
+        assert hashes
+        (reviews / "accepted.txt").write_text("\n".join(hashes) + "\n")
+        second = run_cli(tmp_path, args)
+        assert second.returncode == 0, second.stdout + second.stderr
+        assert not (tmp_path / "slopo.ignore.txt").exists()
+        assert not (tmp_path / "slopo.conf.yaml").exists()
