@@ -1,0 +1,80 @@
+name: Slopo
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  slopo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: Set up uv and Python
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+        with:
+          python-version: '3.12'
+
+      - name: Cache Jina GGUF model
+        id: jina-cache
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/jina
+          key: jina-code-embeddings-0.5b-IQ4_XS-v1
+
+      - name: Download Jina GGUF model
+        if: steps.jina-cache.outputs.cache-hit != 'true'
+        run: |
+          uvx --from huggingface-hub hf download \
+            jinaai/jina-code-embeddings-0.5b-GGUF \
+            jina-code-embeddings-0.5b-IQ4_XS.gguf \
+            --local-dir "$RUNNER_TEMP/jina"
+
+      - name: Start llama.cpp embedding server
+        run: |
+          docker run -d --name llama-server --network host \
+            -v "$RUNNER_TEMP/jina:/models:ro" \
+            ghcr.io/ggml-org/llama.cpp:server \
+            --embedding -m /models/jina-code-embeddings-0.5b-IQ4_XS.gguf \
+            --alias jina-code-embeddings-0.5b \
+            --host 127.0.0.1 --port 8080 --ctx-size 32768 --pooling last
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --max-time 2 http://localhost:8080/health; then
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs llama-server
+          exit 1
+
+      - name: Run Slopo pre-commit hook
+        timeout-minutes: 80
+        run: uvx pre-commit run slopo --all-files
+
+      - name: Collect embedding server logs
+        if: failure()
+        run: docker logs llama-server > "$RUNNER_TEMP/llama-server.log" 2>&1 || true
+
+      - name: Preserve Slopo diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: slopo-diagnostics
+          path: |
+            ${{ runner.temp }}/llama-server.log
+            .slopo/check-*/report/
+            .slopo-check-*/report/
+          include-hidden-files: true
+          if-no-files-found: ignore

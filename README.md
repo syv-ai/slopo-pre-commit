@@ -81,6 +81,24 @@ Add `.slopo/` and `.slopo-check-*/` to your `.gitignore`. The hook prints the re
 location and isolates caches by checkout, source tree, indexing threshold and
 embedding configuration. It never creates a config in the project root.
 
+## GitHub Actions
+
+Copy [`examples/slopo.yml`](examples/slopo.yml) to `.github/workflows/slopo.yml`
+in your project, alongside the `.pre-commit-config.yaml` from Example 1 above.
+Change the `main` branch filter if your default branch has a different name.
+
+Inspired by [EuroEval's CI][euroeval-ci], the workflow runs Slopo on pushes and
+pull requests using the same local Jina model. It caches the model download, waits
+for the embedding server to be ready, and uploads diagnostics on failure. No API
+keys or external embedding service are needed; source code stays on the
+GitHub-hosted runner. The model and llama.cpp container are downloaded from
+Hugging Face and GitHub Container Registry.
+
+[euroeval-ci]: https://github.com/EuroEval/EuroEval/blob/main/.github/workflows/ci.yaml
+
+If another CI job runs all pre-commit hooks, set `SKIP: slopo` in that step's
+environment to avoid running Slopo twice or without an embedding server.
+
 ## Source selection and optional configuration
 
 By default, the hook scans the repository (`.`), including source in hidden
